@@ -104,7 +104,7 @@ export function SplitFlapBar({
   const fuelCfg = FUEL_PRICE_CONFIG[state.fuelPriceTier];
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
   const idleCount = state.fleet.filter(
-    (f) => f.assignedRouteId === null && f.aogDaysRemaining === 0
+    (f) => f.assignments.length === 0 && f.aogDaysRemaining === 0
   ).length;
 
   const dateText = formatBoardDate(state.year, state.month, state.day);

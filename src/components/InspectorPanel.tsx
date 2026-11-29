@@ -10,8 +10,11 @@ import {
   HUB_EXTRA_SLOTS,
   HUB_UPGRADE_COST,
   checkAircraftRouteCompatibility,
-  getAircraftDailyRoundTrips,
+  getAircraftRouteFrequency,
+  getAircraftUtilisation,
   getGateSlotUpgradeCost,
+  getMaxAdditionalRoundTrips,
+  getRoundTripHours,
 } from '../sim/simulation';
 import type { GameState, Selection, ServiceTier } from '../types/game';
 
@@ -23,7 +26,12 @@ interface InspectorPanelProps {
   onSelectAirport: (code: string) => void;
   onSetServiceTier: (routeId: string, tier: ServiceTier) => void;
   onAssignAircraft: (aircraftId: string, routeId: string) => void;
-  onUnassignAircraft: (aircraftId: string) => void;
+  onSetAircraftFrequency: (
+    aircraftId: string,
+    routeId: string,
+    dailyRoundTrips: number
+  ) => void;
+  onUnassignAircraft: (aircraftId: string, routeId: string) => void;
   onCloseRoute: (routeId: string) => void;
   onBuyGateSlots: (airportCode: string) => void;
   onUpgradeHub: (airportCode: string) => void;
@@ -38,6 +46,7 @@ export function InspectorPanel({
   onSelectAirport,
   onSetServiceTier,
   onAssignAircraft,
+  onSetAircraftFrequency,
   onUnassignAircraft,
   onCloseRoute,
   onBuyGateSlots,
@@ -254,8 +263,45 @@ export function InspectorPanel({
 
     const fromSpec = AIRPORTS_BY_CODE[route.from];
     const toSpec = AIRPORTS_BY_CODE[route.to];
-    const assignedFleet = state.fleet.filter((f) => f.assignedRouteId === route.id);
-    const idleFleet = state.fleet.filter((f) => f.assignedRouteId === null);
+    const routeById = Object.fromEntries(state.routes.map((r) => [r.id, r]));
+
+    const assignedFleet = state.fleet.filter(
+      (f) => getAircraftRouteFrequency(f, route.id) > 0
+    );
+    const otherFleet = state.fleet
+      .filter((f) => getAircraftRouteFrequency(f, route.id) === 0)
+      .sort((a, b) => {
+        const specA = AIRCRAFT_BY_CODE[a.specCode];
+        const specB = AIRCRAFT_BY_CODE[b.specCode];
+        const aCan =
+          a.aogDaysRemaining === 0 &&
+          checkAircraftRouteCompatibility(specA, fromSpec, toSpec, route.distanceKm)
+            .compatible &&
+          getMaxAdditionalRoundTrips(a, route, state.routes) >= 1
+            ? 0
+            : 1;
+        const bCan =
+          b.aogDaysRemaining === 0 &&
+          checkAircraftRouteCompatibility(specB, fromSpec, toSpec, route.distanceKm)
+            .compatible &&
+          getMaxAdditionalRoundTrips(b, route, state.routes) >= 1
+            ? 0
+            : 1;
+        if (aCan !== bCan) return aCan - bCan;
+        return (
+          getAircraftUtilisation(b, state.routes).remainingHours -
+          getAircraftUtilisation(a, state.routes).remainingHours
+        );
+      });
+
+    const assignableCount = otherFleet.filter((ac) => {
+      if (ac.aogDaysRemaining > 0) return false;
+      const spec = AIRCRAFT_BY_CODE[ac.specCode];
+      return (
+        checkAircraftRouteCompatibility(spec, fromSpec, toSpec, route.distanceKm)
+          .compatible && getMaxAdditionalRoundTrips(ac, route, state.routes) >= 1
+      );
+    }).length;
 
     const tiers: ServiceTier[] = ['full-service', 'low-cost', 'extra-low-cost'];
     const activeTierCfg = SERVICE_TIER_CONFIG[route.serviceTier];
@@ -338,7 +384,12 @@ export function InspectorPanel({
           {route.aogAircraftCount > 0 && route.activeAircraftCount === 0 ? (
             <div className="callout-box crimson">
               <strong>Route Halted (AOG Maintenance):</strong> Assigned aircraft is
-              grounded. Swap in an idle plane below to resume flights.
+              grounded. Assign another plane with spare daily hours below to resume flights.
+            </div>
+          ) : route.aogAircraftCount > 0 ? (
+            <div className="callout-box warn">
+              <strong>Partial AOG Disruption:</strong> {route.aogAircraftCount} assigned
+              aircraft grounded in maintenance.
             </div>
           ) : null}
 
@@ -416,7 +467,7 @@ export function InspectorPanel({
           {route.unservedPassengers > 25 ? (
             <div className="callout-box warn">
               <strong>{route.unservedPassengers} unserved pax/day</strong> spilling into
-              airport backlog. Assign another aircraft or upgauge seats.
+              airport backlog. Increase frequency, assign another aircraft, or upgauge seats.
             </div>
           ) : null}
 
@@ -452,27 +503,35 @@ export function InspectorPanel({
             </div>
             {assignedFleet.length === 0 ? (
               <div className="callout-box info">
-                No aircraft operating this sector yet. Assign a compatible plane below.
+                No aircraft operating this sector yet. Assign a plane with spare daily hours below.
               </div>
             ) : (
               <div className="item-list">
                 {assignedFleet.map((ac) => {
                   const spec = AIRCRAFT_BY_CODE[ac.specCode];
                   const isAog = ac.aogDaysRemaining > 0;
-                  const rt = getAircraftDailyRoundTrips(
+                  const freq = getAircraftRouteFrequency(ac, route.id);
+                  const rtHours = getRoundTripHours(
                     spec,
                     route.distanceKm,
                     route.serviceTier
                   );
+                  const util = getAircraftUtilisation(ac, state.routes);
+                  const maxAdd = getMaxAdditionalRoundTrips(ac, route, state.routes);
+                  const canAddMore = !isAog && maxAdd >= 1;
+
                   return (
                     <div
                       key={ac.id}
-                      className={`list-row ${isAog ? 'aog-row' : ''}`}
+                      className={`list-row assigned-plane-row ${isAog ? 'aog-row' : ''}`}
                     >
                       <div className="row-main">
                         <div className="row-title">
                           <span className="mono">{ac.specCode}</span>
                           <span className="badge neutral">{ac.registration}</span>
+                          <span className="badge teal">
+                            {util.usedHours.toFixed(1)}/{util.maxHours}h
+                          </span>
                           {isAog ? (
                             <span className="badge crimson">
                               AOG {ac.aogDaysRemaining * 24}h
@@ -482,16 +541,58 @@ export function InspectorPanel({
                         <div className="row-sub mono">
                           {isAog
                             ? `${ac.aogReason ?? 'Maintenance'} · Halted`
-                            : `${spec.seats} seats · ${rt * 2} flights/day (${(rt * 2 * spec.seats).toLocaleString()} seats/day)`}
+                            : `${spec.seats} seats · ${freq * 2} flights/day (${(freq * 2 * spec.seats).toLocaleString()} seats/day) · ${(freq * rtHours).toFixed(1)}h`}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className="btn-outline"
-                        onClick={() => onUnassignAircraft(ac.id)}
-                      >
-                        Remove
-                      </button>
+
+                      <div className="assigned-controls">
+                        <div
+                          className="freq-stepper"
+                          role="group"
+                          aria-label={`Daily return frequency for ${ac.registration}`}
+                        >
+                          <button
+                            id={`freq-dec-${ac.id}`}
+                            type="button"
+                            className="freq-btn"
+                            disabled={isAog || freq <= 1}
+                            onClick={() =>
+                              onSetAircraftFrequency(ac.id, route.id, freq - 1)
+                            }
+                            aria-label={`Decrease daily frequency for ${ac.registration}`}
+                            title="Decrease daily frequency"
+                          >
+                            −
+                          </button>
+                          <span className="freq-val mono" data-testid={`freq-val-${ac.id}`}>
+                            {freq}×
+                          </span>
+                          <button
+                            id={`freq-inc-${ac.id}`}
+                            type="button"
+                            className="freq-btn"
+                            disabled={!canAddMore}
+                            onClick={() =>
+                              onSetAircraftFrequency(ac.id, route.id, freq + 1)
+                            }
+                            aria-label={`Increase daily frequency for ${ac.registration}`}
+                            title={
+                              canAddMore
+                                ? `Add +1×/day (+${rtHours.toFixed(1)}h)`
+                                : `Needs ${rtHours.toFixed(1)}h free (${util.remainingHours.toFixed(1)}h remaining)`
+                            }
+                          >
+                            +
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-outline"
+                          onClick={() => onUnassignAircraft(ac.id, route.id)}
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -509,7 +610,7 @@ export function InspectorPanel({
               }}
             >
               <span className="section-label" style={{ marginBottom: 0 }}>
-                Idle Fleet ({idleFleet.length})
+                Available Fleet ({assignableCount} ready)
               </span>
               <button
                 type="button"
@@ -521,13 +622,13 @@ export function InspectorPanel({
               </button>
             </div>
 
-            {idleFleet.length === 0 ? (
+            {otherFleet.length === 0 ? (
               <div className="row-sub">
-                All aircraft are deployed. Lease or purchase another plane to expand capacity.
+                All fleet aircraft are already scheduled on this route. Lease or buy another plane to expand further.
               </div>
             ) : (
               <div className="item-list">
-                {idleFleet.map((ac) => {
+                {otherFleet.map((ac) => {
                   const spec = AIRCRAFT_BY_CODE[ac.specCode];
                   const isAog = ac.aogDaysRemaining > 0;
                   const compat = checkAircraftRouteCompatibility(
@@ -536,12 +637,24 @@ export function InspectorPanel({
                     toSpec,
                     route.distanceKm
                   );
-                  const rt = getAircraftDailyRoundTrips(
+                  const rtHours = getRoundTripHours(
                     spec,
                     route.distanceKm,
                     route.serviceTier
                   );
-                  const canAssign = compat.compatible && !isAog;
+                  const util = getAircraftUtilisation(ac, state.routes);
+                  const maxAdd = getMaxAdditionalRoundTrips(ac, route, state.routes);
+                  const canAssign = compat.compatible && !isAog && maxAdd >= 1;
+
+                  const otherRoutesSummary = ac.assignments
+                    .map((a) => {
+                      const otherRoute = routeById[a.routeId];
+                      return otherRoute
+                        ? `${otherRoute.from}–${otherRoute.to} (${a.dailyRoundTrips}×)`
+                        : null;
+                    })
+                    .filter(Boolean)
+                    .join(', ');
 
                   return (
                     <div
@@ -556,20 +669,36 @@ export function InspectorPanel({
                             <span className="badge crimson">
                               AOG {ac.aogDaysRemaining * 24}h
                             </span>
-                          ) : null}
+                          ) : ac.assignments.length === 0 ? (
+                            <span className="badge sage">IDLE</span>
+                          ) : (
+                            <span className={`badge ${maxAdd >= 1 ? 'teal' : 'amber'}`}>
+                              {util.remainingHours.toFixed(1)}h free
+                            </span>
+                          )}
                         </div>
                         <div className="row-sub mono">
-                          {spec.seats} seats · {rt * 2} flights/day ({(rt * 2 * spec.seats).toLocaleString()} seats/day)
+                          {spec.seats} seats · {rtHours.toFixed(1)}h/rt · {util.usedHours.toFixed(1)}/{util.maxHours}h used
                         </div>
+                        {otherRoutesSummary ? (
+                          <div className="row-sub">
+                            Scheduled: <span className="mono">{otherRoutesSummary}</span>
+                          </div>
+                        ) : null}
                         {isAog ? (
                           <div className="row-reason">
                             In AOG Maintenance ({ac.aogDaysRemaining * 24}h remaining)
                           </div>
                         ) : !compat.compatible && compat.reason ? (
                           <div className="row-reason">{compat.reason}</div>
+                        ) : maxAdd < 1 ? (
+                          <div className="row-reason">
+                            Needs {rtHours.toFixed(1)}h/day · only {util.remainingHours.toFixed(1)}h remaining
+                          </div>
                         ) : null}
                       </div>
                       <button
+                        id={`assign-ac-${ac.id}`}
                         type="button"
                         className="btn-outline"
                         disabled={!canAssign}

@@ -15,8 +15,8 @@ const STEPS = [
   {
     key: 'step2ConfiguredServiceAndPlane' as const,
     num: 2,
-    short: 'Service tier',
-    prompt: 'Tap your route to set Full-Service, Low-Cost, or ULCC & check aircraft.',
+    short: 'Service & freq',
+    prompt: 'Tap your route to set its service tier & adjust aircraft frequency.',
   },
   {
     key: 'step3CheckedBacklogOrSlots' as const,
@@ -35,24 +35,34 @@ const STEPS = [
 export function TutorialRibbon({ progress, onDismiss }: TutorialRibbonProps) {
   if (progress.dismissed) return null;
 
-  const completedCount = STEPS.filter((s) => progress[s.key]).length;
-  const allDone = completedCount === STEPS.length;
-  const currentStep = STEPS.find((s) => !progress[s.key]) ?? STEPS[STEPS.length - 1];
+  const firstIncompleteIdx = STEPS.findIndex((s) => !progress[s.key]);
+  const allDone = firstIncompleteIdx === -1;
+  const currentStep = allDone ? STEPS[STEPS.length - 1] : STEPS[firstIncompleteIdx];
 
   return (
     <div className="tutorial-wrap" aria-live="polite">
       <div id="tutorial-ribbon" className={`tutorial-ribbon ${allDone ? 'complete' : ''}`}>
-        <div className="tutorial-dots" aria-hidden="true">
-          {STEPS.map((s) => {
-            const done = progress[s.key];
-            const active = !allDone && currentStep.num === s.num;
+        <div className="tutorial-dots" role="list" aria-label="Onboarding checklist">
+          {STEPS.map((s, idx) => {
+            const isCompleted = progress[s.key] && (allDone || idx < firstIncompleteIdx);
+            const isActive = !allDone && idx === firstIncompleteIdx;
+            const status = isCompleted
+              ? 'completed'
+              : isActive
+              ? 'active'
+              : 'upcoming';
+
             return (
               <span
                 key={s.num}
-                className={`tut-dot ${done ? 'done' : active ? 'active' : ''}`}
-                title={s.short}
+                role="listitem"
+                data-step={s.num}
+                data-status={status}
+                className={`tut-dot ${status}`}
+                title={`${s.num}. ${s.short} (${status})`}
+                aria-label={`Step ${s.num}: ${s.short}, ${status}`}
               >
-                {done ? '✓' : s.num}
+                {isCompleted ? '✓' : s.num}
               </span>
             );
           })}
@@ -68,7 +78,7 @@ export function TutorialRibbon({ progress, onDismiss }: TutorialRibbonProps) {
             </>
           ) : (
             <>
-              <span className="tutorial-step-tag">
+              <span className="tutorial-step-tag active">
                 STEP {currentStep.num}/4 · {currentStep.short.toUpperCase()}
               </span>
               <span className="tutorial-text">{currentStep.prompt}</span>

@@ -17,6 +17,7 @@ import {
   disposeAircraftAction,
   openRouteAction,
   resolveOpsEventAction,
+  setAircraftRouteFrequencyAction,
   setMaintenancePolicyAction,
   setRouteServiceTierAction,
   startGameWithHub,
@@ -43,13 +44,15 @@ import type {
 
 const BASE_SECONDS_PER_DAY = 1.65;
 
-const INITIAL_TUTORIAL: TutorialProgress = {
-  dismissed: false,
-  step1OpenedRoute: false,
-  step2ConfiguredServiceAndPlane: false,
-  step3CheckedBacklogOrSlots: false,
-  step4HandledEvent: false,
-};
+function createInitialTutorial(): TutorialProgress {
+  return {
+    dismissed: false,
+    step1OpenedRoute: false,
+    step2ConfiguredServiceAndPlane: false,
+    step3CheckedBacklogOrSlots: false,
+    step4HandledEvent: false,
+  };
+}
 
 export default function App() {
   const [state, setState] = useState<GameState>(() => createPreStartState());
@@ -63,7 +66,14 @@ export default function App() {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dismissedNoticeId, setDismissedNoticeId] = useState<number>(0);
-  const [tutorial, setTutorial] = useState<TutorialProgress>(INITIAL_TUTORIAL);
+  const [tutorial, setTutorial] = useState<TutorialProgress>(() =>
+    createInitialTutorial()
+  );
+
+  const stateRef = useRef<GameState>(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   const lastSpeedRef = useRef<SimSpeed>(1);
   const dayAccumRef = useRef(0);
@@ -219,19 +229,25 @@ export default function App() {
     unlockAudio();
     dayAccumRef.current = 0;
     const next = startGameWithHub(hubCode, airlineName);
+    stateRef.current = next;
     prevMonthRef.current = next.month;
     setState(next);
     setHoveredHubCode(null);
     setSelection(null);
-    setTutorial(INITIAL_TUTORIAL);
+    setTutorial(createInitialTutorial());
     playCabinChime();
   };
 
   const handleSelect = useCallback((sel: Selection) => {
     setSelection(sel);
+    if (!stateRef.current.started) return;
     if (sel?.type === 'airport') {
       setTutorial((prev) => {
-        if (prev.step1OpenedRoute && !prev.step3CheckedBacklogOrSlots) {
+        if (
+          prev.step1OpenedRoute &&
+          prev.step2ConfiguredServiceAndPlane &&
+          !prev.step3CheckedBacklogOrSlots
+        ) {
           playCabinChime();
           return { ...prev, step3CheckedBacklogOrSlots: true };
         }
@@ -242,119 +258,179 @@ export default function App() {
 
   const handleCreateRoute = useCallback(
     (fromCode: string, toCode: string) => {
-      setState((prev) => {
-        const res = openRouteAction(
-          prev,
-          fromCode,
-          toCode,
-          focusedAircraftId ?? undefined
+      if (!stateRef.current.started) return;
+      const res = openRouteAction(
+        stateRef.current,
+        fromCode,
+        toCode,
+        focusedAircraftId ?? undefined
+      );
+      stateRef.current = res.state;
+      setState(res.state);
+      if (res.routeId) {
+        setSelection({ type: 'route', id: res.routeId });
+      }
+      if (res.created) {
+        playCabinChime();
+        setTutorial((t) =>
+          t.step1OpenedRoute ? t : { ...t, step1OpenedRoute: true }
         );
-        if (res.routeId) {
-          setSelection({ type: 'route', id: res.routeId });
-          playCabinChime();
-          setTutorial((t) =>
-            t.step1OpenedRoute ? t : { ...t, step1OpenedRoute: true }
-          );
-        }
-        return res.state;
-      });
+      }
     },
     [focusedAircraftId]
   );
 
   const handleSetServiceTier = useCallback((routeId: string, tier: ServiceTier) => {
-    setState((prev) => {
-      const next = setRouteServiceTierAction(prev, routeId, tier);
-      const route = next.routes.find((r) => r.id === routeId);
-      if (route && route.aircraftIds.length > 0) {
-        setTutorial((t) => {
-          if (!t.step2ConfiguredServiceAndPlane) {
-            playCabinChime();
-            return { ...t, step1OpenedRoute: true, step2ConfiguredServiceAndPlane: true };
-          }
-          return t;
-        });
-      }
-      return next;
-    });
+    if (!stateRef.current.started) return;
+    const prevRoute = stateRef.current.routes.find((r) => r.id === routeId);
+    const next = setRouteServiceTierAction(stateRef.current, routeId, tier);
+    stateRef.current = next;
+    setState(next);
+    if (prevRoute && prevRoute.serviceTier !== tier) {
+      setTutorial((t) => {
+        if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
+          playCabinChime();
+          return { ...t, step2ConfiguredServiceAndPlane: true };
+        }
+        return t;
+      });
+    }
   }, []);
 
   const handleAssignAircraft = useCallback(
     (aircraftId: string, routeId: string) => {
+      if (!stateRef.current.started) return;
+      const res = assignAircraftToRouteAction(stateRef.current, aircraftId, routeId, 1);
+      stateRef.current = res.state;
+      setState(res.state);
+      if (!res.error) {
+        setTutorial((t) => {
+          if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
+            playCabinChime();
+            return { ...t, step2ConfiguredServiceAndPlane: true };
+          }
+          return t;
+        });
+      }
+    },
+    []
+  );
+
+  const handleSetAircraftFrequency = useCallback(
+    (aircraftId: string, routeId: string, dailyRoundTrips: number) => {
+      if (!stateRef.current.started) return;
+      const res = setAircraftRouteFrequencyAction(
+        stateRef.current,
+        aircraftId,
+        routeId,
+        dailyRoundTrips
+      );
+      stateRef.current = res.state;
+      setState(res.state);
+      if (!res.error) {
+        setTutorial((t) => {
+          if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
+            playCabinChime();
+            return { ...t, step2ConfiguredServiceAndPlane: true };
+          }
+          return t;
+        });
+      }
+    },
+    []
+  );
+
+  const handleUnassignAircraft = useCallback(
+    (aircraftId: string, routeId?: string) => {
       setState((prev) => {
-        const res = assignAircraftToRouteAction(prev, aircraftId, routeId);
-        if (!res.error) {
-          setTutorial((t) => {
-            if (!t.step2ConfiguredServiceAndPlane) {
-              playCabinChime();
-              return { ...t, step1OpenedRoute: true, step2ConfiguredServiceAndPlane: true };
-            }
-            return t;
-          });
-        }
-        return res.state;
+        const next = unassignAircraftAction(prev, aircraftId, routeId);
+        stateRef.current = next;
+        return next;
       });
     },
     []
   );
 
-  const handleUnassignAircraft = useCallback((aircraftId: string) => {
-    setState((prev) => unassignAircraftAction(prev, aircraftId));
-  }, []);
-
   const handleCloseRoute = useCallback((routeId: string) => {
-    setState((prev) => closeRouteAction(prev, routeId));
+    setState((prev) => {
+      const next = closeRouteAction(prev, routeId);
+      stateRef.current = next;
+      return next;
+    });
     setSelection((cur) => (cur?.type === 'route' && cur.id === routeId ? null : cur));
   }, []);
 
   const handleAcquireAircraft = useCallback(
     (specCode: string, mode: 'buy' | 'lease') => {
-      setState((prev) => {
-        const res = acquireAircraftAction(prev, specCode, mode);
-        if (res.aircraftId) {
-          setFocusedAircraftId(res.aircraftId);
-        }
-        return res.state;
-      });
+      const res = acquireAircraftAction(stateRef.current, specCode, mode);
+      stateRef.current = res.state;
+      setState(res.state);
+      if (res.aircraftId) {
+        setFocusedAircraftId(res.aircraftId);
+      }
     },
     []
   );
 
   const handleBuyUsedAircraft = useCallback((listingId: string) => {
-    setState((prev) => {
-      const res = buyUsedAircraftAction(prev, listingId);
-      if (res.aircraftId) {
-        setFocusedAircraftId(res.aircraftId);
-      }
-      return res.state;
-    });
+    const res = buyUsedAircraftAction(stateRef.current, listingId);
+    stateRef.current = res.state;
+    setState(res.state);
+    if (res.aircraftId) {
+      setFocusedAircraftId(res.aircraftId);
+    }
   }, []);
 
   const handleSetMaintenancePolicy = useCallback((policy: MaintenancePolicy) => {
-    setState((prev) => setMaintenancePolicyAction(prev, policy));
+    setState((prev) => {
+      const next = setMaintenancePolicyAction(prev, policy);
+      stateRef.current = next;
+      return next;
+    });
   }, []);
 
   const handleDisposeAircraft = useCallback((aircraftId: string) => {
-    setState((prev) => disposeAircraftAction(prev, aircraftId));
+    setState((prev) => {
+      const next = disposeAircraftAction(prev, aircraftId);
+      stateRef.current = next;
+      return next;
+    });
     setFocusedAircraftId((cur) => (cur === aircraftId ? null : cur));
   }, []);
 
   const handleBuyGateSlots = useCallback((airportCode: string) => {
-    setState((prev) => buyGateSlotsAction(prev, airportCode));
+    if (!stateRef.current.started) return;
+    const next = buyGateSlotsAction(stateRef.current, airportCode);
+    stateRef.current = next;
+    setState(next);
     setTutorial((t) =>
-      t.step3CheckedBacklogOrSlots ? t : { ...t, step3CheckedBacklogOrSlots: true }
+      t.step1OpenedRoute &&
+      t.step2ConfiguredServiceAndPlane &&
+      !t.step3CheckedBacklogOrSlots
+        ? { ...t, step3CheckedBacklogOrSlots: true }
+        : t
     );
   }, []);
 
   const handleUpgradeHub = useCallback((airportCode: string) => {
-    setState((prev) => upgradeHubAction(prev, airportCode));
+    if (!stateRef.current.started) return;
+    const next = upgradeHubAction(stateRef.current, airportCode);
+    stateRef.current = next;
+    setState(next);
     setTutorial((t) =>
-      t.step3CheckedBacklogOrSlots ? t : { ...t, step3CheckedBacklogOrSlots: true }
+      t.step1OpenedRoute &&
+      t.step2ConfiguredServiceAndPlane &&
+      !t.step3CheckedBacklogOrSlots
+        ? { ...t, step3CheckedBacklogOrSlots: true }
+        : t
     );
   }, []);
 
   const handleResolveOpsEvent = useCallback((choice: OpsResolutionChoice) => {
-    setState((prev) => resolveOpsEventAction(prev, choice));
+    if (!stateRef.current.started || !stateRef.current.activeEvent) return;
+    const next = resolveOpsEventAction(stateRef.current, choice);
+    stateRef.current = next;
+    setState(next);
     setTutorial((t) => {
       if (!t.step4HandledEvent) {
         playCabinChime();
@@ -366,7 +442,7 @@ export default function App() {
 
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
   const idleCount = state.fleet.filter(
-    (f) => f.assignedRouteId === null && f.aogDaysRemaining === 0
+    (f) => f.assignments.length === 0 && f.aogDaysRemaining === 0
   ).length;
 
   return (
@@ -462,6 +538,7 @@ export default function App() {
           onSelectAirport={(code) => handleSelect({ type: 'airport', code })}
           onSetServiceTier={handleSetServiceTier}
           onAssignAircraft={handleAssignAircraft}
+          onSetAircraftFrequency={handleSetAircraftFrequency}
           onUnassignAircraft={handleUnassignAircraft}
           onCloseRoute={handleCloseRoute}
           onBuyGateSlots={handleBuyGateSlots}
@@ -486,65 +563,95 @@ export default function App() {
 
       {state.started ? (
         <>
-          <div className="map-controls">
-            <button
-              id="toggle-fleet-btn"
-              type="button"
-              className={`control-pill ${fleetDrawerOpen ? 'active' : ''}`}
-              onClick={() => setFleetDrawerOpen((v) => !v)}
-            >
-              <span>Fleet &amp; Hangar</span>
-              <span className="mono">({state.fleet.length})</span>
-              {aogCount > 0 ? (
-                <span className="idle-pip aog">{aogCount} AOG</span>
-              ) : idleCount > 0 ? (
-                <span className="idle-pip">{idleCount} IDLE</span>
-              ) : null}
-            </button>
+          <div className="map-controls-stack">
+            <div className="map-controls">
+              <button
+                id="toggle-fleet-btn"
+                type="button"
+                className={`control-pill ${fleetDrawerOpen ? 'active' : ''}`}
+                onClick={() => setFleetDrawerOpen((v) => !v)}
+              >
+                <span>Fleet &amp; Hangar</span>
+                <span className="mono">({state.fleet.length})</span>
+                {aogCount > 0 ? (
+                  <span className="idle-pip aog">{aogCount} AOG</span>
+                ) : idleCount > 0 ? (
+                  <span className="idle-pip">{idleCount} IDLE</span>
+                ) : null}
+              </button>
 
-            <button
-              id="toggle-rivals-btn"
-              type="button"
-              className={`control-pill ${showRivals ? 'active' : ''}`}
-              onClick={() => setShowRivals((v) => !v)}
-              title="Toggle rival airline corridors"
-            >
-              <span>Rivals</span>
-            </button>
+              <button
+                id="toggle-rivals-btn"
+                type="button"
+                aria-pressed={showRivals}
+                className={`control-pill rivals-toggle ${showRivals ? 'active' : 'off'}`}
+                onClick={() => setShowRivals((v) => !v)}
+                title="Toggle rival airline corridors"
+              >
+                <span
+                  className={`rivals-toggle-dot ${showRivals ? 'on' : 'off'}`}
+                  aria-hidden="true"
+                />
+                <span>Rivals: {showRivals ? 'ON' : 'OFF'}</span>
+              </button>
 
-            <div className="zoom-group" role="group" aria-label="Map zoom controls">
-              <button
-                id="zoom-out-btn"
-                type="button"
-                className="zoom-btn"
-                onClick={() => setZoom((z) => Math.max(0.85, Number((z - 0.2).toFixed(2))))}
-                title="Zoom out"
-              >
-                −
-              </button>
-              <button
-                id="zoom-reset-btn"
-                type="button"
-                className="zoom-btn"
-                style={{ width: 42, fontSize: 10 }}
-                onClick={() => {
-                  setZoom(1);
-                  setPan({ x: 0, y: 0 });
-                }}
-                title="Reset ANZ framing"
-              >
-                ANZ
-              </button>
-              <button
-                id="zoom-in-btn"
-                type="button"
-                className="zoom-btn"
-                onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
-                title="Zoom in"
-              >
-                +
-              </button>
+              <div className="zoom-group" role="group" aria-label="Map zoom controls">
+                <button
+                  id="zoom-out-btn"
+                  type="button"
+                  className="zoom-btn"
+                  onClick={() => setZoom((z) => Math.max(0.85, Number((z - 0.2).toFixed(2))))}
+                  title="Zoom out"
+                >
+                  −
+                </button>
+                <button
+                  id="zoom-reset-btn"
+                  type="button"
+                  className="zoom-btn"
+                  style={{ width: 42, fontSize: 10 }}
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  title="Reset ANZ framing"
+                >
+                  ANZ
+                </button>
+                <button
+                  id="zoom-in-btn"
+                  type="button"
+                  className="zoom-btn"
+                  onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
+                  title="Zoom in"
+                >
+                  +
+                </button>
+              </div>
             </div>
+
+            {showRivals ? (
+              <div
+                id="rivals-legend-chip"
+                className="rivals-legend-chip"
+                role="status"
+                aria-label="Active rival airlines"
+              >
+                {state.rivals.map((rival) => (
+                  <span key={rival.id} className="rival-legend-item">
+                    <span
+                      className="rival-line-swatch"
+                      style={{ borderColor: rival.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="rival-legend-name">{rival.name}</span>
+                    <span className="rival-legend-count mono">
+                      ({rival.routes.length} {rival.routes.length === 1 ? 'route' : 'routes'})
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
           </div>
 
           <div className="map-hint-bar" aria-hidden="true">

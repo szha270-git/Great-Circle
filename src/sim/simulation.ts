@@ -9,6 +9,7 @@ import {
   MONTH_NAMES,
   SERVICE_TIER_CONFIG,
   formatMoneyCompact,
+  getAircraftDailyHoursLimit,
   getBitreBaseline,
 } from './catalog';
 import { greatCircleDistanceKm } from './geo';
@@ -36,6 +37,8 @@ export const HUB_UPGRADE_COST = 6_500_000;
 export const HUB_EXTRA_SLOTS = 6;
 export const GATE_SLOT_BUNDLE_SIZE = 2;
 
+const HOURS_EPS = 1e-4;
+
 export function getGateSlotUpgradeCost(airport: AirportRuntime): number {
   const base = airport.isHub ? 1_100_000 : 850_000;
   return Math.round(base * Math.pow(1.28, airport.extraSlotsPurchased));
@@ -45,7 +48,11 @@ export function routeKey(a: string, b: string): string {
   return a < b ? `${a}-${b}` : `${b}-${a}`;
 }
 
-export function getAircraftDailyRoundTrips(
+/**
+ * Total daily operating hours consumed by 1 daily return flight (2 legs + 2 turnarounds),
+ * respecting the route's service-tier turnaround buffer.
+ */
+export function getRoundTripHours(
   spec: AircraftSpec,
   distanceKm: number,
   serviceTier: ServiceTier = 'low-cost'
@@ -55,9 +62,82 @@ export function getAircraftDailyRoundTrips(
     0.35,
     spec.turnaroundHours + tierCfg.turnaroundBufferHrs
   );
-  const oneWayHours = distanceKm / spec.cruiseSpeedKmh + effectiveTurnaround;
-  const rt = Math.floor(15.5 / (2 * oneWayHours));
-  return Math.max(1, Math.min(4, rt));
+  const roundTripBlockHours = (2 * distanceKm) / spec.cruiseSpeedKmh;
+  const roundTripTurnaroundHours = 2 * effectiveTurnaround;
+  return Math.round((roundTripBlockHours + roundTripTurnaroundHours) * 100) / 100;
+}
+
+export function getAircraftDailyRoundTrips(
+  spec: AircraftSpec,
+  distanceKm: number,
+  serviceTier: ServiceTier = 'low-cost'
+): number {
+  const rtHours = getRoundTripHours(spec, distanceKm, serviceTier);
+  const maxHours = getAircraftDailyHoursLimit(spec);
+  return Math.max(1, Math.floor((maxHours + HOURS_EPS) / rtHours));
+}
+
+export interface AircraftUtilisation {
+  usedHours: number;
+  maxHours: number;
+  remainingHours: number;
+  pct: number;
+}
+
+export function getAircraftRouteFrequency(
+  ac: OwnedAircraft,
+  routeId: string
+): number {
+  return ac.assignments.find((a) => a.routeId === routeId)?.dailyRoundTrips ?? 0;
+}
+
+export function getAircraftUsedHours(
+  ac: OwnedAircraft,
+  routes: Route[],
+  excludeRouteId?: string
+): number {
+  const spec = AIRCRAFT_BY_CODE[ac.specCode];
+  if (!spec) return 0;
+  const routeById = new Map(routes.map((r) => [r.id, r]));
+  let total = 0;
+  for (const assignment of ac.assignments) {
+    if (excludeRouteId && assignment.routeId === excludeRouteId) continue;
+    const route = routeById.get(assignment.routeId);
+    if (!route) continue;
+    total +=
+      getRoundTripHours(spec, route.distanceKm, route.serviceTier) *
+      assignment.dailyRoundTrips;
+  }
+  return Math.round(total * 100) / 100;
+}
+
+export function getAircraftUtilisation(
+  ac: OwnedAircraft,
+  routes: Route[]
+): AircraftUtilisation {
+  const spec = AIRCRAFT_BY_CODE[ac.specCode];
+  const maxHours = spec ? getAircraftDailyHoursLimit(spec) : 16;
+  const usedHours = getAircraftUsedHours(ac, routes);
+  const remainingHours = Math.max(
+    0,
+    Math.round((maxHours - usedHours) * 100) / 100
+  );
+  const pct =
+    maxHours > 0 ? Math.min(100, Math.round((usedHours / maxHours) * 100)) : 0;
+  return { usedHours, maxHours, remainingHours, pct };
+}
+
+export function getMaxAdditionalRoundTrips(
+  ac: OwnedAircraft,
+  route: Pick<Route, 'distanceKm' | 'serviceTier'>,
+  routes: Route[]
+): number {
+  const spec = AIRCRAFT_BY_CODE[ac.specCode];
+  if (!spec) return 0;
+  const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
+  if (rtHours <= 0) return 0;
+  const { remainingHours } = getAircraftUtilisation(ac, routes);
+  return Math.floor((remainingHours + HOURS_EPS) / rtHours);
 }
 
 export interface CompatibilityResult {
@@ -382,7 +462,7 @@ export function startGameWithHub(
       registration: makeRegistration(country, 1, 'ATR-72'),
       specCode: 'ATR-72',
       ownership: 'owned',
-      assignedRouteId: null,
+      assignments: [],
       phaseOffset: 0.12,
       direction: 1,
       aogDaysRemaining: 0,
@@ -398,7 +478,7 @@ export function startGameWithHub(
       registration: makeRegistration(country, 2, 'E190-E2'),
       specCode: 'E190-E2',
       ownership: 'owned',
-      assignedRouteId: null,
+      assignments: [],
       phaseOffset: 0.58,
       direction: -1,
       aogDaysRemaining: 0,
@@ -491,8 +571,13 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   const adj = new Map<string, Set<string>>();
 
   const nextRoutes: Route[] = state.routes.map((r) => {
+    const assignedAircraftIds = state.fleet
+      .filter((ac) => ac.assignments.some((a) => a.routeId === r.id && a.dailyRoundTrips > 0))
+      .map((ac) => ac.id);
+
     const clone: Route = {
       ...r,
+      aircraftIds: assignedAircraftIds,
       connectingDemand: 0,
       activeAircraftCount: 0,
       aogAircraftCount: 0,
@@ -510,10 +595,10 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         clone.aogAircraftCount += 1;
         continue;
       }
+      const rt = getAircraftRouteFrequency(ac, clone.id);
+      if (rt <= 0) continue;
       clone.activeAircraftCount += 1;
-      const spec = AIRCRAFT_BY_CODE[ac.specCode];
-      if (!spec) continue;
-      rtSum += getAircraftDailyRoundTrips(spec, clone.distanceKm, clone.serviceTier);
+      rtSum += rt;
     }
 
     clone.dailyRoundTrips = rtSum;
@@ -721,7 +806,8 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       if (!ac || ac.aogDaysRemaining > 0) continue;
       const acSpec = AIRCRAFT_BY_CODE[ac.specCode];
       if (!acSpec) continue;
-      const rt = getAircraftDailyRoundTrips(acSpec, r.distanceKm, r.serviceTier);
+      const rt = getAircraftRouteFrequency(ac, r.id);
+      if (rt <= 0) continue;
       rawSeats += acSpec.seats * 2 * rt;
       const legs = 2 * rt;
       const fuelAdjustedCostPerKm =
@@ -954,7 +1040,7 @@ function maybeGenerateOpsEvent(
       bitre.cancelRate / HAZARDS_CATALOG.bitreBaselines.defaultCancelRate;
 
     const routePlanes = state.fleet.filter(
-      (ac) => ac.assignedRouteId === route.id && ac.aogDaysRemaining === 0
+      (ac) => getAircraftRouteFrequency(ac, route.id) > 0 && ac.aogDaysRemaining === 0
     );
     const hasSeasonedPlane = routePlanes.some(
       (ac) => state.totalDays - ac.deliveredDay >= NEW_AIRCRAFT_GRACE_DAYS
@@ -1029,7 +1115,7 @@ function maybeGenerateOpsEvent(
 
   const { route, airportCode, hazard } = picked;
   const routePlanes = state.fleet.filter((ac) => {
-    if (ac.assignedRouteId !== route.id || ac.aogDaysRemaining > 0) return false;
+    if (getAircraftRouteFrequency(ac, route.id) <= 0 || ac.aogDaysRemaining > 0) return false;
     if (
       hazard.type === 'mechanical' &&
       state.totalDays - ac.deliveredDay < NEW_AIRCRAFT_GRACE_DAYS
@@ -1046,12 +1132,25 @@ function maybeGenerateOpsEvent(
 
   const fromSpec = AIRPORTS_BY_CODE[route.from];
   const toSpec = AIRPORTS_BY_CODE[route.to];
-  const sparePlane = state.fleet.find((ac) => {
-    if (ac.assignedRouteId !== null || ac.aogDaysRemaining > 0) return false;
-    const sp = AIRCRAFT_BY_CODE[ac.specCode];
-    return checkAircraftRouteCompatibility(sp, fromSpec, toSpec, route.distanceKm)
-      .compatible;
-  });
+  const spareCandidates = state.fleet
+    .filter((ac) => {
+      if (ac.id === affectedPlane.id || ac.aogDaysRemaining > 0) return false;
+      const sp = AIRCRAFT_BY_CODE[ac.specCode];
+      if (!checkAircraftRouteCompatibility(sp, fromSpec, toSpec, route.distanceKm).compatible) {
+        return false;
+      }
+      return getMaxAdditionalRoundTrips(ac, route, state.routes) >= 1;
+    })
+    .sort((a, b) => {
+      const aIdle = a.assignments.length === 0 ? 0 : 1;
+      const bIdle = b.assignments.length === 0 ? 0 : 1;
+      if (aIdle !== bIdle) return aIdle - bIdle;
+      return (
+        getAircraftUtilisation(b, state.routes).remainingHours -
+        getAircraftUtilisation(a, state.routes).remainingHours
+      );
+    });
+  const sparePlane = spareCandidates[0];
 
   const operationalCost =
     Math.round(
@@ -1186,7 +1285,7 @@ export function previewOpsResolution(
       repDelta,
       aclPenalty: 0,
       compensationCost: standbyFee,
-      note: 'Swaps idle spare aircraft onto route immediately to restore flights.',
+      note: 'Covers route immediately using an aircraft with spare daily hours.',
     };
   }
 
@@ -1239,6 +1338,8 @@ export function resolveOpsEventAction(
   if (!event) return state;
 
   const preview = previewOpsResolution(event, choice);
+  const affectedPlaneBefore = state.fleet.find((ac) => ac.id === event.aircraftId);
+  const affectedRouteCount = affectedPlaneBefore?.assignments.length ?? 0;
 
   let nextFleet = state.fleet.map((ac) => {
     if (ac.id === event.aircraftId && event.aogDays > 0) {
@@ -1251,21 +1352,31 @@ export function resolveOpsEventAction(
     return ac;
   });
 
-  let nextRoutes = state.routes;
-
-  // If player chose Dispatch Spare, immediately put the idle spare plane on the affected route
+  // If player chose Dispatch Spare, immediately assign spare hours onto the affected route
   if (choice.kind === 'dispatch-spare' && event.spareAircraftId) {
     const spareId = event.spareAircraftId;
-    nextFleet = nextFleet.map((ac) =>
-      ac.id === spareId
-        ? { ...ac, assignedRouteId: event.routeId, phaseOffset: Math.random() }
-        : ac
-    );
-    nextRoutes = nextRoutes.map((r) =>
-      r.id === event.routeId && !r.aircraftIds.includes(spareId)
-        ? { ...r, aircraftIds: [...r.aircraftIds, spareId] }
-        : r
-    );
+    const targetRoute = state.routes.find((r) => r.id === event.routeId);
+    const affectedFreq = affectedPlaneBefore
+      ? Math.max(1, getAircraftRouteFrequency(affectedPlaneBefore, event.routeId))
+      : 1;
+
+    if (targetRoute) {
+      nextFleet = nextFleet.map((ac) => {
+        if (ac.id !== spareId) return ac;
+        const maxAdd = getMaxAdditionalRoundTrips(ac, targetRoute, state.routes);
+        if (maxAdd < 1) return ac;
+        const addFreq = Math.min(affectedFreq, maxAdd);
+        const existing = ac.assignments.find((a) => a.routeId === event.routeId);
+        const nextAssignments = existing
+          ? ac.assignments.map((a) =>
+              a.routeId === event.routeId
+                ? { ...a, dailyRoundTrips: a.dailyRoundTrips + addFreq }
+                : a
+            )
+          : [...ac.assignments, { routeId: event.routeId, dailyRoundTrips: addFreq }];
+        return { ...ac, assignments: nextAssignments, phaseOffset: Math.random() };
+      });
+    }
   }
 
   const nextReputation = Math.max(
@@ -1274,9 +1385,11 @@ export function resolveOpsEventAction(
   );
   const nextCash = state.cash + preview.cashDelta;
 
+  const multiRouteAogNote =
+    affectedRouteCount > 1 ? ` (${affectedRouteCount} routes affected)` : '';
   const aogSuffix =
     event.aogDays > 0
-      ? ` ${event.aircraftReg} in AOG maintenance (${event.aogDays * 24}h).`
+      ? ` ${event.aircraftReg} in AOG maintenance (${event.aogDays * 24}h)${multiRouteAogNote}.`
       : '';
   const summaryMsg = `Dispatch resolved (${event.routeLabel}): ${formatMoneyCompact(
     preview.cashDelta,
@@ -1288,7 +1401,6 @@ export function resolveOpsEventAction(
     cash: nextCash,
     reputation: nextReputation,
     fleet: nextFleet,
-    routes: nextRoutes,
     activeEvent: null,
     daysSinceLastEvent: 0,
     lastMajorEventRealMs: Date.now(),
@@ -1565,13 +1677,13 @@ export function openRouteAction(
   fromCode: string,
   toCode: string,
   preferredAircraftId?: string
-): { state: GameState; routeId: string | null; error?: string } {
+): { state: GameState; routeId: string | null; created?: boolean; error?: string } {
   if (fromCode === toCode) return { state, routeId: null };
 
   const id = routeKey(fromCode, toCode);
   const existing = state.routes.find((r) => r.id === id);
   if (existing) {
-    return { state, routeId: existing.id };
+    return { state, routeId: existing.id, created: false };
   }
 
   const specA = AIRPORTS_BY_CODE[fromCode];
@@ -1580,37 +1692,61 @@ export function openRouteAction(
 
   const distanceKm = greatCircleDistanceKm(specA.lat, specA.lon, specB.lat, specB.lon);
 
-  const idleAircraft = state.fleet.filter(
-    (ac) => ac.assignedRouteId === null && ac.aogDaysRemaining === 0
-  );
-  let chosen: OwnedAircraft | undefined;
-
-  if (preferredAircraftId) {
-    const candidate = idleAircraft.find((ac) => ac.id === preferredAircraftId);
-    if (candidate) {
-      const spec = AIRCRAFT_BY_CODE[candidate.specCode];
-      if (checkAircraftRouteCompatibility(spec, specA, specB, distanceKm).compatible) {
-        chosen = candidate;
-      }
-    }
-  }
-
-  if (!chosen) {
-    const compatibleIdle = idleAircraft.filter((ac) => {
-      const spec = AIRCRAFT_BY_CODE[ac.specCode];
-      return checkAircraftRouteCompatibility(spec, specA, specB, distanceKm).compatible;
-    });
-    compatibleIdle.sort(
-      (a, b) =>
-        AIRCRAFT_BY_CODE[a.specCode].maxRangeKm -
-        AIRCRAFT_BY_CODE[b.specCode].maxRangeKm
-    );
-    chosen = compatibleIdle[0];
-  }
-
   // Default to Full-Service on strong business trunks, Low-Cost on mixed/leisure routes
   const avgBiz = (specA.businessIndex + specB.businessIndex) / 2;
   const defaultTier: ServiceTier = avgBiz >= 8 ? 'full-service' : 'low-cost';
+  const draftRoute = { distanceKm, serviceTier: defaultTier };
+
+  const eligibleFleet = state.fleet.filter((ac) => {
+    if (ac.aogDaysRemaining > 0) return false;
+    const spec = AIRCRAFT_BY_CODE[ac.specCode];
+    if (!spec) return false;
+    if (!checkAircraftRouteCompatibility(spec, specA, specB, distanceKm).compatible) {
+      return false;
+    }
+    return getMaxAdditionalRoundTrips(ac, draftRoute, state.routes) >= 1;
+  });
+
+  let chosen: OwnedAircraft | undefined;
+
+  if (preferredAircraftId) {
+    chosen = eligibleFleet.find((ac) => ac.id === preferredAircraftId);
+  }
+
+  if (!chosen && eligibleFleet.length > 0) {
+    const idleEligible = eligibleFleet
+      .filter((ac) => ac.assignments.length === 0)
+      .sort(
+        (a, b) =>
+          AIRCRAFT_BY_CODE[a.specCode].maxRangeKm -
+          AIRCRAFT_BY_CODE[b.specCode].maxRangeKm
+      );
+    if (idleEligible.length > 0) {
+      chosen = idleEligible[0];
+    } else {
+      const spareEligible = [...eligibleFleet].sort(
+        (a, b) =>
+          getAircraftUtilisation(b, state.routes).remainingHours -
+          getAircraftUtilisation(a, state.routes).remainingHours
+      );
+      chosen = spareEligible[0];
+    }
+  }
+
+  let initialFreq = 1;
+  if (chosen) {
+    const spec = AIRCRAFT_BY_CODE[chosen.specCode];
+    const rtHours = getRoundTripHours(spec, distanceKm, defaultTier);
+    const maxHours = getAircraftDailyHoursLimit(spec);
+    const maxAdd = getMaxAdditionalRoundTrips(chosen, draftRoute, state.routes);
+    if (
+      chosen.assignments.length === 0 &&
+      maxAdd >= 2 &&
+      2 * rtHours <= maxHours * 0.55
+    ) {
+      initialFreq = 2;
+    }
+  }
 
   const newRoute: Route = {
     id,
@@ -1645,13 +1781,21 @@ export function openRouteAction(
 
   const nextFleet = chosen
     ? state.fleet.map((ac) =>
-        ac.id === chosen!.id ? { ...ac, assignedRouteId: id } : ac
+        ac.id === chosen!.id
+          ? {
+              ...ac,
+              assignments: [
+                ...ac.assignments,
+                { routeId: id, dailyRoundTrips: initialFreq },
+              ],
+            }
+          : ac
       )
     : state.fleet;
 
   const noticeMsg = chosen
-    ? `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km) with ${chosen.specCode} (${chosen.registration}).`
-    : `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km). Assign a compatible aircraft to begin flights.`;
+    ? `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km) with ${chosen.specCode} (${chosen.registration}, ${initialFreq}×/day).`
+    : `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km). Assign an aircraft with spare daily hours to begin flights.`;
 
   const nextState = recalculateNetworkMetrics({
     ...state,
@@ -1660,16 +1804,17 @@ export function openRouteAction(
     notices: pushNotice(state.notices, noticeMsg, chosen ? 'good' : 'warn'),
   });
 
-  return { state: nextState, routeId: id };
+  return { state: nextState, routeId: id, created: true };
 }
 
 export function closeRouteAction(state: GameState, routeId: string): GameState {
   const target = state.routes.find((r) => r.id === routeId);
   if (!target) return state;
 
-  const nextFleet = state.fleet.map((ac) =>
-    ac.assignedRouteId === routeId ? { ...ac, assignedRouteId: null } : ac
-  );
+  const nextFleet = state.fleet.map((ac) => ({
+    ...ac,
+    assignments: ac.assignments.filter((a) => a.routeId !== routeId),
+  }));
   const nextRoutes = state.routes.filter((r) => r.id !== routeId);
 
   return recalculateNetworkMetrics({
@@ -1678,7 +1823,7 @@ export function closeRouteAction(state: GameState, routeId: string): GameState {
     fleet: nextFleet,
     notices: pushNotice(
       state.notices,
-      `Closed route ${target.from} ⇄ ${target.to}. Aircraft returned to idle.`,
+      `Closed route ${target.from} ⇄ ${target.to}. Scheduled aircraft hours freed.`,
       'info'
     ),
   });
@@ -1689,16 +1834,69 @@ export function setRouteServiceTierAction(
   routeId: string,
   serviceTier: ServiceTier
 ): GameState {
+  const targetRoute = state.routes.find((r) => r.id === routeId);
+  if (!targetRoute || targetRoute.serviceTier === serviceTier) return state;
+
   const nextRoutes = state.routes.map((r) =>
     r.id === routeId ? { ...r, serviceTier } : r
   );
-  return recalculateNetworkMetrics({ ...state, routes: nextRoutes });
+  const updatedRoute = nextRoutes.find((r) => r.id === routeId)!;
+
+  let notices = state.notices;
+  const nextFleet = state.fleet.map((ac) => {
+    const existing = ac.assignments.find((a) => a.routeId === routeId);
+    if (!existing) return ac;
+
+    const spec = AIRCRAFT_BY_CODE[ac.specCode];
+    if (!spec) return ac;
+    const maxHours = getAircraftDailyHoursLimit(spec);
+    const otherHours = getAircraftUsedHours(ac, nextRoutes, routeId);
+    const newRtHours = getRoundTripHours(spec, updatedRoute.distanceKm, serviceTier);
+    const totalNeeded = otherHours + existing.dailyRoundTrips * newRtHours;
+
+    if (totalNeeded <= maxHours + HOURS_EPS) {
+      return ac;
+    }
+
+    const maxFit = Math.floor((maxHours - otherHours + HOURS_EPS) / newRtHours);
+    if (maxFit >= 1) {
+      notices = pushNotice(
+        notices,
+        `Adjusted ${ac.registration} on ${updatedRoute.from} ⇄ ${updatedRoute.to} to ${maxFit}×/day to fit ${SERVICE_TIER_CONFIG[serviceTier].label} turnaround buffers.`,
+        'info'
+      );
+      return {
+        ...ac,
+        assignments: ac.assignments.map((a) =>
+          a.routeId === routeId ? { ...a, dailyRoundTrips: maxFit } : a
+        ),
+      };
+    }
+
+    notices = pushNotice(
+      notices,
+      `Unassigned ${ac.registration} from ${updatedRoute.from} ⇄ ${updatedRoute.to} (exceeds ${maxHours}h/day under ${SERVICE_TIER_CONFIG[serviceTier].label}).`,
+      'warn'
+    );
+    return {
+      ...ac,
+      assignments: ac.assignments.filter((a) => a.routeId !== routeId),
+    };
+  });
+
+  return recalculateNetworkMetrics({
+    ...state,
+    routes: nextRoutes,
+    fleet: nextFleet,
+    notices,
+  });
 }
 
 export function assignAircraftToRouteAction(
   state: GameState,
   aircraftId: string,
-  routeId: string
+  routeId: string,
+  dailyRoundTrips = 1
 ): { state: GameState; error?: string } {
   const ac = state.fleet.find((f) => f.id === aircraftId);
   const route = state.routes.find((r) => r.id === routeId);
@@ -1736,29 +1934,116 @@ export function assignAircraftToRouteAction(
     };
   }
 
-  const nextRoutes = state.routes.map((r) => {
-    const without = r.aircraftIds.filter((id) => id !== aircraftId);
-    if (r.id === routeId) {
-      return { ...r, aircraftIds: [...without, aircraftId] };
-    }
-    return { ...r, aircraftIds: without };
-  });
+  const existingFreq = getAircraftRouteFrequency(ac, routeId);
+  const targetFreq = existingFreq > 0 ? existingFreq + dailyRoundTrips : dailyRoundTrips;
+  const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
+  const maxHours = getAircraftDailyHoursLimit(spec);
+  const otherHours = getAircraftUsedHours(ac, state.routes, routeId);
+  const neededHours = otherHours + targetFreq * rtHours;
 
-  const nextFleet = state.fleet.map((f) =>
-    f.id === aircraftId
-      ? {
-          ...f,
-          assignedRouteId: routeId,
-          phaseOffset: Math.random(),
-          direction: Math.random() > 0.5 ? (1 as const) : (-1 as const),
-        }
-      : f
-  );
+  if (neededHours > maxHours + HOURS_EPS) {
+    const avail = Math.max(0, Math.round((maxHours - otherHours) * 10) / 10);
+    const req = Math.round(targetFreq * rtHours * 10) / 10;
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${ac.registration} needs ${req.toFixed(1)}h/day for ${targetFreq}× ${route.from}⇄${route.to} (${avail.toFixed(1)}h available of ${maxHours}h).`,
+          'warn'
+        ),
+      },
+      error: 'Insufficient daily operating hours',
+    };
+  }
+
+  const nextFleet = state.fleet.map((f) => {
+    if (f.id !== aircraftId) return f;
+    const nextAssignments =
+      existingFreq > 0
+        ? f.assignments.map((a) =>
+            a.routeId === routeId ? { ...a, dailyRoundTrips: targetFreq } : a
+          )
+        : [...f.assignments, { routeId, dailyRoundTrips: targetFreq }];
+    return {
+      ...f,
+      assignments: nextAssignments,
+      phaseOffset: f.assignments.length === 0 ? Math.random() : f.phaseOffset,
+      direction:
+        f.assignments.length === 0
+          ? Math.random() > 0.5
+            ? (1 as const)
+            : (-1 as const)
+          : f.direction,
+    };
+  });
 
   return {
     state: recalculateNetworkMetrics({
       ...state,
-      routes: nextRoutes,
+      fleet: nextFleet,
+    }),
+  };
+}
+
+export function setAircraftRouteFrequencyAction(
+  state: GameState,
+  aircraftId: string,
+  routeId: string,
+  dailyRoundTrips: number
+): { state: GameState; error?: string } {
+  if (dailyRoundTrips <= 0) {
+    return { state: unassignAircraftAction(state, aircraftId, routeId) };
+  }
+
+  const ac = state.fleet.find((f) => f.id === aircraftId);
+  const route = state.routes.find((r) => r.id === routeId);
+  if (!ac || !route) return { state, error: 'Invalid selection' };
+
+  if (ac.aogDaysRemaining > 0) {
+    return { state, error: 'Aircraft in AOG maintenance' };
+  }
+
+  const spec = AIRCRAFT_BY_CODE[ac.specCode];
+  const from = AIRPORTS_BY_CODE[route.from];
+  const to = AIRPORTS_BY_CODE[route.to];
+  const compat = checkAircraftRouteCompatibility(spec, from, to, route.distanceKm);
+  if (!compat.compatible) {
+    return { state, error: compat.reason };
+  }
+
+  const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
+  const maxHours = getAircraftDailyHoursLimit(spec);
+  const otherHours = getAircraftUsedHours(ac, state.routes, routeId);
+
+  if (otherHours + dailyRoundTrips * rtHours > maxHours + HOURS_EPS) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${ac.registration} cannot exceed ${maxHours.toFixed(0)}h/day operating limit.`,
+          'warn'
+        ),
+      },
+      error: 'Insufficient daily operating hours',
+    };
+  }
+
+  const hasAssignment = ac.assignments.some((a) => a.routeId === routeId);
+  const nextFleet = state.fleet.map((f) => {
+    if (f.id !== aircraftId) return f;
+    const nextAssignments = hasAssignment
+      ? f.assignments.map((a) =>
+          a.routeId === routeId ? { ...a, dailyRoundTrips } : a
+        )
+      : [...f.assignments, { routeId, dailyRoundTrips }];
+    return { ...f, assignments: nextAssignments };
+  });
+
+  return {
+    state: recalculateNetworkMetrics({
+      ...state,
       fleet: nextFleet,
     }),
   };
@@ -1766,18 +2051,20 @@ export function assignAircraftToRouteAction(
 
 export function unassignAircraftAction(
   state: GameState,
-  aircraftId: string
+  aircraftId: string,
+  routeId?: string
 ): GameState {
-  const nextRoutes = state.routes.map((r) => ({
-    ...r,
-    aircraftIds: r.aircraftIds.filter((id) => id !== aircraftId),
-  }));
-  const nextFleet = state.fleet.map((f) =>
-    f.id === aircraftId ? { ...f, assignedRouteId: null } : f
-  );
+  const nextFleet = state.fleet.map((f) => {
+    if (f.id !== aircraftId) return f;
+    return {
+      ...f,
+      assignments: routeId
+        ? f.assignments.filter((a) => a.routeId !== routeId)
+        : [],
+    };
+  });
   return recalculateNetworkMetrics({
     ...state,
-    routes: nextRoutes,
     fleet: nextFleet,
   });
 }
@@ -1818,7 +2105,7 @@ export function acquireAircraftAction(
     registration,
     specCode: spec.code,
     ownership: mode === 'buy' ? 'owned' : 'leased',
-    assignedRouteId: null,
+    assignments: [],
     phaseOffset: Math.random(),
     direction: 1,
     aogDaysRemaining: 0,
@@ -1883,7 +2170,7 @@ export function buyUsedAircraftAction(
     registration,
     specCode: listing.specCode,
     ownership: 'owned',
-    assignedRouteId: null,
+    assignments: [],
     phaseOffset: Math.random(),
     direction: 1,
     aogDaysRemaining: 0,
@@ -1935,17 +2222,11 @@ export function disposeAircraftAction(
   if (!ac) return state;
   const spec = AIRCRAFT_BY_CODE[ac.specCode];
   const refund = ac.ownership === 'owned' ? Math.round(spec.purchaseCost * 0.72) : 0;
-
-  const nextRoutes = state.routes.map((r) => ({
-    ...r,
-    aircraftIds: r.aircraftIds.filter((id) => id !== aircraftId),
-  }));
   const nextFleet = state.fleet.filter((f) => f.id !== aircraftId);
 
   return recalculateNetworkMetrics({
     ...state,
     cash: state.cash + refund,
-    routes: nextRoutes,
     fleet: nextFleet,
     notices: pushNotice(
       state.notices,

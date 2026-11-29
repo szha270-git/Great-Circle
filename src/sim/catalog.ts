@@ -163,6 +163,19 @@ export const BELLY_CARGO_TONNES: Record<AircraftCategory, number> = {
   widebody: 11.5,
 };
 
+// Maximum daily scheduled operating hours by aircraft category
+export const DAILY_OPERATING_HOURS: Record<AircraftCategory, number> = {
+  turboprop: 14,
+  'regional-jet': 16,
+  narrowbody: 16,
+  'long-narrowbody': 16,
+  widebody: 18,
+};
+
+export function getAircraftDailyHoursLimit(spec: AircraftSpec): number {
+  return DAILY_OPERATING_HOURS[spec.category];
+}
+
 export function getBitreBaseline(routeId: string): {
   cancelRate: number;
   delayRate: number;

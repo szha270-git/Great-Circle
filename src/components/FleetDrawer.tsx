@@ -5,8 +5,14 @@ import {
   AIRPORTS_BY_CODE,
   MAINTENANCE_POLICY_CONFIG,
   formatMoneyCompact,
+  getAircraftDailyHoursLimit,
 } from '../sim/catalog';
-import { checkAircraftRouteCompatibility } from '../sim/simulation';
+import {
+  checkAircraftRouteCompatibility,
+  getAircraftRouteFrequency,
+  getAircraftUtilisation,
+  getMaxAdditionalRoundTrips,
+} from '../sim/simulation';
 import type { GameState, MaintenancePolicy } from '../types/game';
 
 interface FleetDrawerProps {
@@ -16,7 +22,7 @@ interface FleetDrawerProps {
   onFocusAircraft: (aircraftId: string | null) => void;
   onSelectRoute: (routeId: string) => void;
   onAssignAircraft: (aircraftId: string, routeId: string) => void;
-  onUnassignAircraft: (aircraftId: string) => void;
+  onUnassignAircraft: (aircraftId: string, routeId?: string) => void;
   onAcquireAircraft: (specCode: string, mode: 'buy' | 'lease') => void;
   onBuyUsedAircraft: (listingId: string) => void;
   onSetMaintenancePolicy: (policy: MaintenancePolicy) => void;
@@ -141,15 +147,54 @@ export function FleetDrawer({
             <div className="item-list">
               {state.fleet.map((ac) => {
                 const spec = AIRCRAFT_BY_CODE[ac.specCode];
-                const route = ac.assignedRouteId
-                  ? routeById[ac.assignedRouteId]
-                  : null;
                 const isFocused = focusedAircraftId === ac.id;
                 const isAog = ac.aogDaysRemaining > 0;
+                const util = getAircraftUtilisation(ac, state.routes);
+                const assignedEntries = ac.assignments
+                  .map((a) => ({
+                    assignment: a,
+                    route: routeById[a.routeId],
+                  }))
+                  .filter(
+                    (
+                      item
+                    ): item is {
+                      assignment: (typeof ac.assignments)[number];
+                      route: (typeof state.routes)[number];
+                    } => Boolean(item.route)
+                  );
+
+                const routeSummaryText = assignedEntries
+                  .map(
+                    ({ route, assignment }) =>
+                      `${route.from}–${route.to} (${assignment.dailyRoundTrips}×)`
+                  )
+                  .join(', ');
+
+                const addableRoutes = !isAog
+                  ? state.routes.filter((r) => {
+                      if (getAircraftRouteFrequency(ac, r.id) > 0) return false;
+                      const compat = checkAircraftRouteCompatibility(
+                        spec,
+                        AIRPORTS_BY_CODE[r.from],
+                        AIRPORTS_BY_CODE[r.to],
+                        r.distanceKm
+                      );
+                      if (!compat.compatible) return false;
+                      return getMaxAdditionalRoundTrips(ac, r, state.routes) >= 1;
+                    })
+                  : [];
+
+                const utilTone = isAog
+                  ? 'crimson'
+                  : util.pct >= 90
+                  ? 'amber'
+                  : '';
 
                 return (
                   <div
                     key={ac.id}
+                    data-aircraft-id={ac.id}
                     className={`catalog-card ${isAog ? 'aog-card' : ''}`}
                     style={
                       isFocused && !isAog
@@ -195,15 +240,64 @@ export function FleetDrawer({
                         : ''}
                     </div>
 
+                    {/* Daily Operating Hours Utilisation Bar */}
+                    <div className="util-block">
+                      <div className="util-header">
+                        <span>Daily Utilisation</span>
+                        <span className="mono util-readout" data-testid={`util-${ac.id}`}>
+                          {util.usedHours.toFixed(1)}h / {util.maxHours.toFixed(1)}h · {util.pct}%
+                        </span>
+                      </div>
+                      <div className="meter-track">
+                        <div
+                          className={`meter-fill ${utilTone}`}
+                          style={{ width: `${util.pct}%` }}
+                        />
+                      </div>
+                    </div>
+
                     {isAog ? (
                       <div className="callout-box crimson" style={{ padding: '6px 9px' }}>
                         <strong>AOG Maintenance ({ac.aogDaysRemaining * 24}h left):</strong>{' '}
                         {ac.aogReason ?? 'Unscheduled inspection'}.{' '}
-                        {route ? `Halts ${route.from}⇄${route.to} unless swapped.` : 'Grounded at hangar.'}
+                        {assignedEntries.length > 0
+                          ? `Affects ${assignedEntries
+                              .map(({ route }) => `${route.from}⇄${route.to}`)
+                              .join(', ')} until repaired or covered.`
+                          : 'Grounded at hangar.'}
                       </div>
                     ) : null}
 
-                    {route ? (
+                    {assignedEntries.length > 0 ? (
+                      <div className="fleet-schedule-box">
+                        <div className="fleet-schedule-summary mono" data-testid={`routes-${ac.id}`}>
+                          {routeSummaryText}
+                        </div>
+                        <div className="fleet-route-chips">
+                          {assignedEntries.map(({ route, assignment }) => (
+                            <span key={route.id} className="fleet-route-chip">
+                              <button
+                                type="button"
+                                className="fleet-route-chip-main mono"
+                                onClick={() => onSelectRoute(route.id)}
+                                title={`Inspect ${route.from} ⇄ ${route.to}`}
+                              >
+                                {route.from}–{route.to} ({assignment.dailyRoundTrips}×)
+                              </button>
+                              <button
+                                type="button"
+                                className="fleet-route-chip-rm"
+                                onClick={() => onUnassignAircraft(ac.id, route.id)}
+                                aria-label={`Remove ${ac.registration} from ${route.from}-${route.to}`}
+                                title={`Unassign from ${route.from} ⇄ ${route.to}`}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
                       <div
                         style={{
                           display: 'flex',
@@ -213,83 +307,40 @@ export function FleetDrawer({
                           marginTop: 2,
                         }}
                       >
+                        <span className={`badge ${isAog ? 'crimson' : 'amber'}`}>
+                          {isAog
+                            ? 'AOG — Grounded'
+                            : 'Idle — Tap/hover for range ring'}
+                        </span>
                         <button
                           type="button"
                           className="btn-outline"
-                          onClick={() => onSelectRoute(route.id)}
+                          onClick={() => onDisposeAircraft(ac.id)}
                         >
-                          {isAog ? 'Grounded on' : 'Flying'} {route.from} ⇄ {route.to}
+                          {ac.ownership === 'owned' ? 'Sell 72%' : 'Return'}
                         </button>
-                        <button
-                          type="button"
-                          className="btn-outline"
-                          onClick={() => onUnassignAircraft(ac.id)}
-                        >
-                          Unassign
-                        </button>
-                      </div>
-                    ) : (
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 6,
-                          marginTop: 2,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 6,
-                          }}
-                        >
-                          <span className={`badge ${isAog ? 'crimson' : 'amber'}`}>
-                            {isAog
-                              ? 'AOG — Grounded'
-                              : 'Idle — Tap/hover for range ring'}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn-outline"
-                            onClick={() => onDisposeAircraft(ac.id)}
-                          >
-                            {ac.ownership === 'owned' ? 'Sell 72%' : 'Return'}
-                          </button>
-                        </div>
-
-                        {!isAog && state.routes.length > 0 ? (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                            {state.routes.map((r) => {
-                              const compat = checkAircraftRouteCompatibility(
-                                spec,
-                                AIRPORTS_BY_CODE[r.from],
-                                AIRPORTS_BY_CODE[r.to],
-                                r.distanceKm
-                              );
-                              return (
-                                <button
-                                  key={r.id}
-                                  type="button"
-                                  className="btn-outline mono"
-                                  disabled={!compat.compatible}
-                                  title={
-                                    compat.compatible
-                                      ? `Assign to ${r.from} ⇄ ${r.to}`
-                                      : compat.reason
-                                  }
-                                  onClick={() => onAssignAircraft(ac.id, r.id)}
-                                  style={{ fontSize: 10.5, padding: '4px 7px' }}
-                                >
-                                  + {r.from}–{r.to}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : null}
                       </div>
                     )}
+
+                    {addableRoutes.length > 0 ? (
+                      <div className="fleet-add-routes">
+                        <span className="fleet-add-label">Add route ({util.remainingHours.toFixed(1)}h free):</span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                          {addableRoutes.map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              className="btn-outline mono"
+                              title={`Schedule ${ac.registration} on ${r.from} ⇄ ${r.to} (1×/day)`}
+                              onClick={() => onAssignAircraft(ac.id, r.id)}
+                              style={{ fontSize: 10.5, padding: '3px 7px' }}
+                            >
+                              + {r.from}–{r.to}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -356,7 +407,9 @@ export function FleetDrawer({
                 <div key={spec.code} className="catalog-card">
                   <div className="catalog-top">
                     <span className="catalog-code">{spec.code}</span>
-                    <span className="row-sub">{spec.name}</span>
+                    <span className="row-sub">
+                      {spec.name} · <span className="mono">{getAircraftDailyHoursLimit(spec)}h/day</span>
+                    </span>
                   </div>
                   <div className="row-sub">{spec.description}</div>
 

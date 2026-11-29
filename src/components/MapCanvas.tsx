@@ -13,6 +13,8 @@ import type { MapTransform } from '../sim/geo';
 import {
   calculateDirectODDemand,
   checkAircraftRouteCompatibility,
+  getAircraftUtilisation,
+  getMaxAdditionalRoundTrips,
   routeKey,
 } from '../sim/simulation';
 import type { AircraftCategory, GameState, Selection } from '../types/game';
@@ -398,18 +400,22 @@ export function MapCanvas({
       };
 
       if (drag.mode === 'route' && drag.originCode) {
-        const idleSpecs = Array.from(
+        const availableSpecs = Array.from(
           new Set(
             st.fleet
-              .filter((f) => f.assignedRouteId === null)
+              .filter(
+                (f) =>
+                  f.aogDaysRemaining === 0 &&
+                  getAircraftUtilisation(f, st.routes).remainingHours >= 2.0
+              )
               .map((f) => f.specCode)
           )
         )
           .map((code) => AIRCRAFT_BY_CODE[code])
           .sort((a, b) => a.maxRangeKm - b.maxRangeKm);
 
-        if (idleSpecs.length > 0) {
-          idleSpecs.forEach((spec, idx) => {
+        if (availableSpecs.length > 0) {
+          availableSpecs.forEach((spec, idx) => {
             drawRangeRing(
               drag.originCode!,
               spec.maxRangeKm,
@@ -464,10 +470,10 @@ export function MapCanvas({
               32
             );
             ctx.save();
-            ctx.globalAlpha = 0.36;
+            ctx.globalAlpha = 0.58;
             ctx.strokeStyle = rival.color;
-            ctx.lineWidth = 1.4;
-            ctx.setLineDash([3, 5]);
+            ctx.lineWidth = 1.7;
+            ctx.setLineDash([4, 5]);
             ctx.beginPath();
             pts.forEach(([x, y], idx) => {
               if (idx === 0) ctx.moveTo(x, y);
@@ -680,16 +686,34 @@ export function MapCanvas({
             const alreadyOpen = st.routes.some(
               (r) => r.id === routeKey(originSpec.code, targetSpec.code)
             );
-            const idleCompat = st.fleet.filter((ac) => {
-              if (ac.assignedRouteId !== null || ac.aogDaysRemaining > 0) return false;
-              const acSpec = AIRCRAFT_BY_CODE[ac.specCode];
-              return checkAircraftRouteCompatibility(
-                acSpec,
-                originSpec,
-                targetSpec,
-                od.distanceKm
-              ).compatible;
-            });
+            const avgBiz = (originSpec.businessIndex + targetSpec.businessIndex) / 2;
+            const draftTier = avgBiz >= 8 ? 'full-service' : 'low-cost';
+            const draftRoute = { distanceKm: od.distanceKm, serviceTier: draftTier as 'full-service' | 'low-cost' };
+            const availCompat = st.fleet
+              .filter((ac) => {
+                if (ac.aogDaysRemaining > 0) return false;
+                const acSpec = AIRCRAFT_BY_CODE[ac.specCode];
+                if (
+                  !checkAircraftRouteCompatibility(
+                    acSpec,
+                    originSpec,
+                    targetSpec,
+                    od.distanceKm
+                  ).compatible
+                ) {
+                  return false;
+                }
+                return getMaxAdditionalRoundTrips(ac, draftRoute, st.routes) >= 1;
+              })
+              .sort((a, b) => {
+                const aIdle = a.assignments.length === 0 ? 0 : 1;
+                const bIdle = b.assignments.length === 0 ? 0 : 1;
+                if (aIdle !== bIdle) return aIdle - bIdle;
+                return (
+                  getAircraftUtilisation(b, st.routes).remainingHours -
+                  getAircraftUtilisation(a, st.routes).remainingHours
+                );
+              });
 
             const line1 = `${originSpec.code} → ${targetSpec.code} · ${od.distanceKm.toLocaleString()} km`;
             const line2 = `Est. ${od.demand} pax/day${
@@ -701,9 +725,9 @@ export function MapCanvas({
             }`;
             const line3 = alreadyOpen
               ? 'Route already active — release to inspect'
-              : idleCompat.length > 0
-              ? `Auto-assign: ${idleCompat[0].specCode} (${idleCompat[0].registration})`
-              : 'No compatible idle aircraft (opens unassigned)';
+              : availCompat.length > 0
+              ? `Auto-assign: ${availCompat[0].specCode} (${availCompat[0].registration}) · ${getAircraftUtilisation(availCompat[0], st.routes).remainingHours.toFixed(1)}h free`
+              : 'No aircraft with spare hours (opens unassigned)';
 
             ctx.font = '600 11px "IBM Plex Mono", monospace';
             const w1 = ctx.measureText(line1).width;
@@ -734,7 +758,7 @@ export function MapCanvas({
 
             ctx.fillStyle = alreadyOpen
               ? COLORS.teal
-              : idleCompat.length > 0
+              : availCompat.length > 0
               ? COLORS.sage
               : COLORS.terracotta;
             ctx.font = '600 10.5px "DM Sans", sans-serif';

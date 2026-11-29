@@ -102,12 +102,17 @@ export interface AirportRuntime {
   dailyPassengersHandled: number;
 }
 
+export interface AircraftAssignment {
+  routeId: string;
+  dailyRoundTrips: number; // >= 1 daily return flights on this route
+}
+
 export interface OwnedAircraft {
   id: string;
   registration: string;
   specCode: string;
   ownership: 'owned' | 'leased';
-  assignedRouteId: string | null;
+  assignments: AircraftAssignment[];
   phaseOffset: number; // 0..1 animation phase offset
   direction: 1 | -1;
   // AOG Maintenance grounding (24-72 in-game hours = 1-3 in-game days)
