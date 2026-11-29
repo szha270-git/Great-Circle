@@ -2,7 +2,10 @@ import {
   AIRCRAFT_BY_CODE,
   AIRPORTS,
   AIRPORTS_BY_CODE,
+  BELLY_CARGO_TONNES,
+  FUEL_PRICE_CONFIG,
   HAZARDS_CATALOG,
+  MAINTENANCE_POLICY_CONFIG,
   MONTH_NAMES,
   SERVICE_TIER_CONFIG,
   formatMoneyCompact,
@@ -14,13 +17,18 @@ import type {
   AircraftSpec,
   AirportRuntime,
   AirportSpec,
+  FuelPriceTier,
   GameState,
   HazardSpec,
+  MaintenancePolicy,
   OpsResolutionChoice,
   OwnedAircraft,
+  RivalAirline,
+  RivalShareEntry,
   Route,
   ServiceTier,
   ToastNotice,
+  UsedAircraftListing,
 } from '../types/game';
 
 export const STARTING_CASH = 15_000_000;
@@ -222,9 +230,108 @@ export function createInitialAirports(hubCode?: string): Record<string, AirportR
   return map;
 }
 
+const USED_NOTES = [
+  'Ex-charter frame · fresh C-check',
+  'Former regional lease return',
+  'High-cycle trunk workhorse',
+  'Stored in Alice Springs · ferry-ready',
+];
+
+export function generateUsedMarket(seedDay = 0): UsedAircraftListing[] {
+  const pool = ['ATR-72', 'E190-E2', 'A320N', 'A321XLR', 'B787-9'];
+  // Pick 3 distinct specs deterministically-ish with variety
+  const startIdx = Math.floor((seedDay / 60) % pool.length);
+  const picked = [
+    pool[startIdx % pool.length],
+    pool[(startIdx + 2) % pool.length],
+    pool[(startIdx + 3) % pool.length],
+  ];
+
+  return picked.map((specCode, idx) => {
+    const spec = AIRCRAFT_BY_CODE[specCode];
+    const discountPct = 32 + ((idx * 5 + Math.floor(Math.random() * 6)) % 14); // 32-45% off
+    const ageYears = 8 + idx * 3 + Math.floor(Math.random() * 4);
+    const condition = Math.max(66, 88 - idx * 5 - Math.floor(Math.random() * 5));
+    const fuelBurnMult = Number((1.12 + idx * 0.02 + Math.random() * 0.02).toFixed(2));
+    const faultRiskMult = Number((1.25 + idx * 0.06 + Math.random() * 0.06).toFixed(2));
+    const price = Math.round((spec.purchaseCost * (1 - discountPct / 100)) / 50_000) * 50_000;
+
+    return {
+      id: `used-${seedDay}-${specCode}-${idx}`,
+      specCode,
+      ageYears,
+      condition,
+      price,
+      discountPct,
+      fuelBurnMult,
+      faultRiskMult,
+      note: USED_NOTES[(startIdx + idx) % USED_NOTES.length],
+    };
+  });
+}
+
+const RIVAL_CORRIDORS: {
+  from: string;
+  to: string;
+  tier: ServiceTier;
+  freq: number;
+  strength: number;
+}[] = [
+  { from: 'MEL', to: 'SYD', tier: 'full-service', freq: 4, strength: 1.15 },
+  { from: 'BNE', to: 'SYD', tier: 'low-cost', freq: 3, strength: 1.0 },
+  { from: 'AKL', to: 'SYD', tier: 'full-service', freq: 2, strength: 1.05 },
+  { from: 'BNE', to: 'MEL', tier: 'low-cost', freq: 3, strength: 0.95 },
+  { from: 'AKL', to: 'WLG', tier: 'full-service', freq: 3, strength: 1.0 },
+  { from: 'MEL', to: 'OOL', tier: 'extra-low-cost', freq: 2, strength: 0.88 },
+  { from: 'PER', to: 'SYD', tier: 'full-service', freq: 2, strength: 1.05 },
+  { from: 'ADL', to: 'MEL', tier: 'low-cost', freq: 2, strength: 0.9 },
+  { from: 'AKL', to: 'ZQN', tier: 'low-cost', freq: 2, strength: 0.92 },
+  { from: 'BNE', to: 'CNS', tier: 'extra-low-cost', freq: 2, strength: 0.85 },
+];
+
+export function createInitialRivals(): RivalAirline[] {
+  return [
+    {
+      id: 'rival-tl',
+      name: 'Tasman Link',
+      code: 'TL',
+      color: '#7B5E7B',
+      reputation: 78,
+      routes: [
+        {
+          routeId: routeKey('AKL', 'SYD'),
+          from: 'AKL',
+          to: 'SYD',
+          serviceTier: 'full-service',
+          dailyFrequency: 2,
+          strength: 1.0,
+        },
+      ],
+    },
+    {
+      id: 'rival-ap',
+      name: 'Apex Pacific',
+      code: 'AP',
+      color: '#6D7A58',
+      reputation: 74,
+      routes: [
+        {
+          routeId: routeKey('MEL', 'SYD'),
+          from: 'MEL',
+          to: 'SYD',
+          serviceTier: 'low-cost',
+          dailyFrequency: 3,
+          strength: 0.95,
+        },
+      ],
+    },
+  ];
+}
+
 export function createPreStartState(): GameState {
   return {
     started: false,
+    airlineName: 'Southern Cross',
     year: 2026,
     month: 1,
     day: 1,
@@ -234,6 +341,7 @@ export function createPreStartState(): GameState {
     resumeSpeed: 1,
     cash: STARTING_CASH,
     dailyRevenue: 0,
+    dailyCargoRevenue: 0,
     dailyCost: 0,
     dailyDelayPenalty: 0,
     dailyNetProfit: 0,
@@ -241,6 +349,11 @@ export function createPreStartState(): GameState {
     reputation: 82,
     dailyPassengers: 0,
     dailyConnectingPassengers: 0,
+    maintenancePolicy: 'standard',
+    fuelPriceTier: 'normal',
+    fuelPriceMult: FUEL_PRICE_CONFIG.normal.mult,
+    usedMarket: generateUsedMarket(0),
+    rivals: createInitialRivals(),
     airports: createInitialAirports(),
     routes: [],
     fleet: [],
@@ -255,9 +368,13 @@ export function createPreStartState(): GameState {
   };
 }
 
-export function startGameWithHub(hubCode: string): GameState {
+export function startGameWithHub(
+  hubCode: string,
+  airlineName = 'Southern Cross'
+): GameState {
   const hubSpec = AIRPORTS_BY_CODE[hubCode] ?? AIRPORTS_BY_CODE.SYD;
   const country = hubSpec.country;
+  const cleanName = airlineName.trim() || 'Southern Cross';
 
   const starterFleet: OwnedAircraft[] = [
     {
@@ -270,6 +387,11 @@ export function startGameWithHub(hubCode: string): GameState {
       direction: 1,
       aogDaysRemaining: 0,
       deliveredDay: 0,
+      isUsed: false,
+      ageYears: 1,
+      condition: 99,
+      fuelBurnMult: 1.0,
+      faultRiskMult: 1.0,
     },
     {
       id: 'ac-2',
@@ -281,11 +403,17 @@ export function startGameWithHub(hubCode: string): GameState {
       direction: -1,
       aogDaysRemaining: 0,
       deliveredDay: 0,
+      isUsed: false,
+      ageYears: 1,
+      condition: 99,
+      fuelBurnMult: 1.0,
+      faultRiskMult: 1.0,
     },
   ];
 
   const base: GameState = {
     started: true,
+    airlineName: cleanName,
     year: 2026,
     month: 1,
     day: 1,
@@ -295,6 +423,7 @@ export function startGameWithHub(hubCode: string): GameState {
     resumeSpeed: 1,
     cash: STARTING_CASH,
     dailyRevenue: 0,
+    dailyCargoRevenue: 0,
     dailyCost: 0,
     dailyDelayPenalty: 0,
     dailyNetProfit: 0,
@@ -302,6 +431,11 @@ export function startGameWithHub(hubCode: string): GameState {
     reputation: 82,
     dailyPassengers: 0,
     dailyConnectingPassengers: 0,
+    maintenancePolicy: 'standard',
+    fuelPriceTier: 'normal',
+    fuelPriceMult: FUEL_PRICE_CONFIG.normal.mult,
+    usedMarket: generateUsedMarket(0),
+    rivals: createInitialRivals(),
     airports: createInitialAirports(hubSpec.code),
     routes: [],
     fleet: starterFleet,
@@ -315,7 +449,7 @@ export function startGameWithHub(hubCode: string): GameState {
     notices: [
       {
         id: 1,
-        message: `Hub opened at ${hubSpec.name} (${hubSpec.code}). Drag from ${hubSpec.code} to any city to launch your first route.`,
+        message: `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}). Drag from ${hubSpec.code} to any city to launch your first route.`,
         tone: 'info',
         createdAt: Date.now(),
       },
@@ -459,6 +593,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   }
 
   let dailyRevenue = 0;
+  let dailyCargoRevenue = 0;
   let dailyCost = 0;
   let dailyPassengers = 0;
 
@@ -488,7 +623,76 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         tierCfg.leisureBonusPerIdx * avgLei
     );
 
-    r.directDemand = Math.round(od.demand * tierDemandMult);
+    // Rival airline competition on overlapping corridors
+    const overlappingRivals: {
+      rival: RivalAirline;
+      freq: number;
+      tier: ServiceTier;
+      score: number;
+    }[] = [];
+
+    for (const rival of state.rivals) {
+      const rr = rival.routes.find((item) => item.routeId === r.id);
+      if (!rr) continue;
+      const rTierBonus =
+        rr.serviceTier === 'full-service'
+          ? 1.08
+          : rr.serviceTier === 'low-cost'
+          ? 1.0
+          : 0.94;
+      const rScore =
+        (0.55 + rr.dailyFrequency * 0.35) *
+        (rival.reputation / 80) *
+        rTierBonus *
+        rr.strength;
+      overlappingRivals.push({
+        rival,
+        freq: rr.dailyFrequency,
+        tier: rr.serviceTier,
+        score: rScore,
+      });
+    }
+
+    let playerShare = 1.0;
+    const rivalEntries: RivalShareEntry[] = [];
+
+    if (overlappingRivals.length > 0) {
+      const playerFreq = Math.max(1, r.dailyRoundTrips);
+      const pTierBonus =
+        r.serviceTier === 'full-service'
+          ? 1.1
+          : r.serviceTier === 'low-cost'
+          ? 1.02
+          : 0.96;
+      const playerScore =
+        (0.65 + playerFreq * 0.38) * (state.reputation / 80) * pTierBonus;
+      const totalScore =
+        playerScore + overlappingRivals.reduce((acc, o) => acc + o.score, 0);
+
+      playerShare = Math.max(0.28, Math.min(0.88, playerScore / totalScore));
+      const rivalPool = 1 - playerShare;
+      const rivalSum = overlappingRivals.reduce((acc, o) => acc + o.score, 0);
+      for (const o of overlappingRivals) {
+        rivalEntries.push({
+          rivalId: o.rival.id,
+          name: o.rival.name,
+          code: o.rival.code,
+          color: o.rival.color,
+          sharePct: Math.round((o.score / rivalSum) * rivalPool * 100),
+          serviceTier: o.tier,
+        });
+      }
+    }
+
+    r.playerSharePct = Math.round(playerShare * 100);
+    r.rivalOverlap = rivalEntries;
+
+    // Slight market expansion when competitors stimulate a trunk (+18% total pie)
+    const competitionPieBoost = overlappingRivals.length > 0 ? 1.18 : 1.0;
+
+    r.directDemand = Math.round(
+      od.demand * tierDemandMult * competitionPieBoost * playerShare
+    );
     r.connectingDemand = Math.round(r.connectingDemand * tierDemandMult);
     r.totalDemand = r.directDemand + r.connectingDemand;
     r.seasonMultiplier = od.seasonMultiplier;
@@ -496,7 +700,8 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
 
     // BITRE corridor risk & service-tier turnaround knock-on indicator
     const bitre = getBitreBaseline(r.id);
-    const effectiveCancelRate = bitre.cancelRate * (0.75 + 0.25 * tierCfg.knockOnRiskMult);
+    const effectiveCancelRate =
+      bitre.cancelRate * (0.75 + 0.25 * tierCfg.knockOnRiskMult);
     r.cancelRiskPct = Number((effectiveCancelRate * 100).toFixed(1));
     const knockScore = bitre.delayRate * tierCfg.knockOnRiskMult;
     r.knockOnRiskLevel =
@@ -509,6 +714,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
 
     let rawSeats = 0;
     let routeFlightCost = 0;
+    let routeCargoTonnesDaily = 0;
 
     for (const acId of r.aircraftIds) {
       const ac = fleetById[acId];
@@ -518,8 +724,12 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       const rt = getAircraftDailyRoundTrips(acSpec, r.distanceKm, r.serviceTier);
       rawSeats += acSpec.seats * 2 * rt;
       const legs = 2 * rt;
+      const fuelAdjustedCostPerKm =
+        acSpec.operatingCostPerKm *
+        (0.45 + 0.55 * state.fuelPriceMult * ac.fuelBurnMult);
       routeFlightCost +=
-        legs * (r.distanceKm * acSpec.operatingCostPerKm + acSpec.landingFee);
+        legs * (r.distanceKm * fuelAdjustedCostPerKm + acSpec.landingFee);
+      routeCargoTonnesDaily += legs * BELLY_CARGO_TONNES[acSpec.category];
     }
 
     r.dailySeats = Math.round(rawSeats * r.throttleFactor);
@@ -527,7 +737,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     r.unservedPassengers = Math.max(0, r.totalDemand - r.passengersCarried);
     r.loadFactor = r.dailySeats > 0 ? r.passengersCarried / r.dailySeats : 0;
 
-    // Ticket yield + ancillary revenue minus per-passenger service cost
+    // Ticket yield + ancillary + passive belly cargo revenue minus pax service cost
     const baseFare =
       42 + r.distanceKm * 0.098 * (r.distanceKm > 1600 ? 0.92 : 1.0);
     const repYield = 0.85 + 0.2 * (state.reputation / 100);
@@ -535,14 +745,20 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
 
     const ticketRevenue = r.passengersCarried * ticketPrice;
     const ancillaryRevenue = r.passengersCarried * tierCfg.ancillaryPerPax;
+    const cargoBizFactor = 0.72 + (avgBiz / 10) * 0.58;
+    const cargoYieldPerTonne =
+      (165 + r.distanceKm * 0.21) * cargoBizFactor * r.throttleFactor;
+    const cargoRevenue = routeCargoTonnesDaily * cargoYieldPerTonne;
     const paxServiceCost = r.passengersCarried * tierCfg.serviceCostPerPax;
 
     r.dailyAncillaryRevenue = Math.round(ancillaryRevenue);
-    r.dailyRevenue = Math.round(ticketRevenue + ancillaryRevenue);
+    r.dailyCargoRevenue = Math.round(cargoRevenue);
+    r.dailyRevenue = Math.round(ticketRevenue + ancillaryRevenue + cargoRevenue);
     r.dailyCost = Math.round(routeFlightCost + paxServiceCost);
     r.dailyProfit = r.dailyRevenue - r.dailyCost;
 
     dailyRevenue += r.dailyRevenue;
+    dailyCargoRevenue += r.dailyCargoRevenue;
     dailyCost += r.dailyCost;
     dailyPassengers += r.passengersCarried;
 
@@ -551,6 +767,13 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     apA.dailyPassengersHandled += r.passengersCarried * 0.5;
     apB.dailyPassengersHandled += r.passengersCarried * 0.5;
   }
+
+  // Daily fleet maintenance overhead based on selected maintenance policy
+  const maintCfg = MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy];
+  const dailyMaintCost = Math.round(
+    state.fleet.length * maintCfg.dailyBasePerPlane * maintCfg.costMult
+  );
+  dailyCost += dailyMaintCost;
 
   let dailyDelayPenalty = 0;
   for (const ap of Object.values(airports)) {
@@ -571,6 +794,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     airports,
     routes: nextRoutes,
     dailyRevenue,
+    dailyCargoRevenue,
     dailyCost,
     dailyDelayPenalty,
     dailyNetProfit,
@@ -735,6 +959,12 @@ function maybeGenerateOpsEvent(
     const hasSeasonedPlane = routePlanes.some(
       (ac) => state.totalDays - ac.deliveredDay >= NEW_AIRCRAFT_GRACE_DAYS
     );
+    const avgPlaneFaultMult =
+      routePlanes.length > 0
+        ? routePlanes.reduce((s, a) => s + a.faultRiskMult, 0) / routePlanes.length
+        : 1.0;
+    const maintFaultMult =
+      MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy].faultRiskMult;
 
     for (const hazard of HAZARDS_CATALOG.hazards) {
       // Minor weather stays background-only; major crises are lightning, diversion,
@@ -763,7 +993,9 @@ function maybeGenerateOpsEvent(
         hazard.type === 'knockon'
           ? tierCfg.knockOnRiskMult * corridorRiskMult * 0.55
           : hazard.type === 'mechanical'
-          ? 0.75 + 0.15 * tierCfg.knockOnRiskMult
+          ? (0.75 + 0.15 * tierCfg.knockOnRiskMult) *
+            maintFaultMult *
+            avgPlaneFaultMult
           : 0.9 + 0.25 * corridorRiskMult;
 
       const weight = hazard.baseWeight * seasonWeight * tierWeight;
@@ -829,10 +1061,13 @@ function maybeGenerateOpsEvent(
       ) / 1000
     ) * 1000;
 
-  const aogDays =
+  const aogReduction =
+    MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy].aogDaysReduction;
+  const rawAogDays =
     hazard.causesAOG && hazard.aogDaysRange
       ? Math.floor(randBetween(hazard.aogDaysRange[0], hazard.aogDaysRange[1] + 0.99))
       : 0;
+  const aogDays = rawAogDays > 0 ? Math.max(1, rawAogDays - aogReduction) : 0;
 
   const alternateAirportCode =
     hazard.alternateAirports && hazard.alternateAirports.length > 0
@@ -1202,18 +1437,90 @@ export function stepOneDay(prevState: GameState): GameState {
     }
   }
 
+  const nextTotalDays = state.totalDays + 1;
+
+  // Quarterly fuel price cycle (every 90 in-game days)
+  let nextFuelTier: FuelPriceTier = state.fuelPriceTier;
+  let nextFuelMult = state.fuelPriceMult;
+  if (nextTotalDays > 0 && nextTotalDays % 90 === 0) {
+    const tiers: FuelPriceTier[] = ['low', 'normal', 'elevated', 'spike'];
+    const curIdx = tiers.indexOf(state.fuelPriceTier);
+    const step = Math.random() < 0.55 ? 1 : -1;
+    const nextIdx = Math.max(0, Math.min(tiers.length - 1, curIdx + step));
+    nextFuelTier = tiers[nextIdx];
+    nextFuelMult = FUEL_PRICE_CONFIG[nextFuelTier].mult;
+    if (nextFuelTier !== state.fuelPriceTier) {
+      notices = pushNotice(
+        notices,
+        `Jet fuel market shifted to ${FUEL_PRICE_CONFIG[nextFuelTier].label} (${Math.round(
+          nextFuelMult * 100
+        )}% baseline).`,
+        nextFuelTier === 'spike' || nextFuelTier === 'elevated' ? 'warn' : 'good'
+      );
+    }
+  }
+
+  // Rotate used aircraft market every 60 days
+  const nextUsedMarket =
+    nextTotalDays > 0 && nextTotalDays % 60 === 0
+      ? generateUsedMarket(nextTotalDays)
+      : state.usedMarket;
+
+  // Lightweight rival AI expansion every 45 days (up to 5 routes per rival)
+  let nextRivals = state.rivals;
+  if (nextTotalDays > 0 && nextTotalDays % 45 === 0) {
+    const rivalIdx = Math.floor((nextTotalDays / 45) % state.rivals.length);
+    const targetRival = state.rivals[rivalIdx];
+    if (targetRival && targetRival.routes.length < 5) {
+      const taken = new Set(targetRival.routes.map((r) => r.routeId));
+      const candidate = RIVAL_CORRIDORS.find(
+        (c) => !taken.has(routeKey(c.from, c.to))
+      );
+      if (candidate) {
+        const rid = routeKey(candidate.from, candidate.to);
+        nextRivals = state.rivals.map((rv, i) =>
+          i === rivalIdx
+            ? {
+                ...rv,
+                routes: [
+                  ...rv.routes,
+                  {
+                    routeId: rid,
+                    from: candidate.from,
+                    to: candidate.to,
+                    serviceTier: candidate.tier,
+                    dailyFrequency: candidate.freq,
+                    strength: candidate.strength,
+                  },
+                ],
+              }
+            : rv
+        );
+        notices = pushNotice(
+          notices,
+          `${targetRival.name} (${targetRival.code}) launched flights on ${candidate.from} ⇄ ${candidate.to}.`,
+          'info'
+        );
+      }
+    }
+  }
+
   const hasFlyingRoutes = state.routes.some((r) => r.activeAircraftCount > 0);
   const nextDaysSinceEvent = hasFlyingRoutes ? state.daysSinceLastEvent + 1 : 0;
-  let nextDaysSinceMinor = hasFlyingRoutes ? state.daysSinceLastMinorEvent + 1 : 0;
+  const nextDaysSinceMinor = hasFlyingRoutes ? state.daysSinceLastMinorEvent + 1 : 0;
 
   let updated = recalculateNetworkMetrics({
     ...state,
     year: nextYear,
     month: nextMonth,
     day: nextDay,
-    totalDays: state.totalDays + 1,
+    totalDays: nextTotalDays,
     cash: nextCash,
     reputation: nextReputation,
+    fuelPriceTier: nextFuelTier,
+    fuelPriceMult: nextFuelMult,
+    usedMarket: nextUsedMarket,
+    rivals: nextRivals,
     airports: nextAirports,
     fleet: nextFleet,
     daysSinceLastEvent: nextDaysSinceEvent,
@@ -1322,6 +1629,7 @@ export function openRouteAction(
     loadFactor: 0,
     dailyRevenue: 0,
     dailyAncillaryRevenue: 0,
+    dailyCargoRevenue: 0,
     dailyCost: 0,
     dailyProfit: 0,
     throttleFactor: 1,
@@ -1331,6 +1639,8 @@ export function openRouteAction(
     knockOnRiskLevel: 'Moderate',
     activeAircraftCount: chosen ? 1 : 0,
     aogAircraftCount: 0,
+    playerSharePct: 100,
+    rivalOverlap: [],
   };
 
   const nextFleet = chosen
@@ -1513,6 +1823,11 @@ export function acquireAircraftAction(
     direction: 1,
     aogDaysRemaining: 0,
     deliveredDay: state.totalDays,
+    isUsed: false,
+    ageYears: 0,
+    condition: 100,
+    fuelBurnMult: 1.0,
+    faultRiskMult: 1.0,
   };
 
   const nextState = recalculateNetworkMetrics({
@@ -1528,6 +1843,88 @@ export function acquireAircraftAction(
   });
 
   return { state: nextState, aircraftId: id };
+}
+
+export function buyUsedAircraftAction(
+  state: GameState,
+  listingId: string
+): { state: GameState; aircraftId: string | null; error?: string } {
+  const listing = state.usedMarket.find((u) => u.id === listingId);
+  if (!listing) return { state, aircraftId: null, error: 'Listing unavailable' };
+
+  if (state.cash < listing.price) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `Insufficient funds for used ${listing.specCode}.`,
+          'warn'
+        ),
+      },
+      aircraftId: null,
+      error: 'Insufficient cash',
+    };
+  }
+
+  const primaryHub = Object.values(state.airports).find((a) => a.isPrimaryHub);
+  const country = primaryHub
+    ? AIRPORTS_BY_CODE[primaryHub.code].country
+    : 'AU';
+
+  const id = `ac-${state.nextAircraftSeq}`;
+  const registration = makeRegistration(
+    country,
+    state.nextAircraftSeq,
+    listing.specCode
+  );
+  const newPlane: OwnedAircraft = {
+    id,
+    registration,
+    specCode: listing.specCode,
+    ownership: 'owned',
+    assignedRouteId: null,
+    phaseOffset: Math.random(),
+    direction: 1,
+    aogDaysRemaining: 0,
+    deliveredDay: state.totalDays,
+    isUsed: true,
+    ageYears: listing.ageYears,
+    condition: listing.condition,
+    fuelBurnMult: listing.fuelBurnMult,
+    faultRiskMult: listing.faultRiskMult,
+  };
+
+  const nextState = recalculateNetworkMetrics({
+    ...state,
+    cash: state.cash - listing.price,
+    fleet: [...state.fleet, newPlane],
+    usedMarket: state.usedMarket.filter((u) => u.id !== listingId),
+    nextAircraftSeq: state.nextAircraftSeq + 1,
+    notices: pushNotice(
+      state.notices,
+      `Acquired used ${listing.specCode} (${registration}, ${listing.ageYears}y) at ${listing.discountPct}% off.`,
+      'good'
+    ),
+  });
+
+  return { state: nextState, aircraftId: id };
+}
+
+export function setMaintenancePolicyAction(
+  state: GameState,
+  policy: MaintenancePolicy
+): GameState {
+  const cfg = MAINTENANCE_POLICY_CONFIG[policy];
+  return recalculateNetworkMetrics({
+    ...state,
+    maintenancePolicy: policy,
+    notices: pushNotice(
+      state.notices,
+      `Maintenance policy set to ${cfg.label}: ${cfg.summary}.`,
+      'info'
+    ),
+  });
 }
 
 export function disposeAircraftAction(

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatMoneyCompact, getSeasonInfo } from '../sim/catalog';
+import { FUEL_PRICE_CONFIG, formatMoneyCompact, getSeasonInfo } from '../sim/catalog';
 import { formatBoardDate } from '../sim/simulation';
 import type { GameState, SimSpeed } from '../types/game';
 
@@ -83,8 +83,10 @@ interface SplitFlapBarProps {
   state: GameState;
   fleetDrawerOpen: boolean;
   manualOpen: boolean;
+  muted: boolean;
   onToggleFleetDrawer: () => void;
   onToggleManual: () => void;
+  onToggleMute: () => void;
   onSetSpeed: (speed: SimSpeed) => void;
 }
 
@@ -92,11 +94,14 @@ export function SplitFlapBar({
   state,
   fleetDrawerOpen,
   manualOpen,
+  muted,
   onToggleFleetDrawer,
   onToggleManual,
+  onToggleMute,
   onSetSpeed,
 }: SplitFlapBarProps) {
   const season = getSeasonInfo(state.month);
+  const fuelCfg = FUEL_PRICE_CONFIG[state.fuelPriceTier];
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
   const idleCount = state.fleet.filter(
     (f) => f.assignedRouteId === null && f.aogDaysRemaining === 0
@@ -139,13 +144,15 @@ export function SplitFlapBar({
     <header className="splitflap-bar" aria-label="Operations departure board">
       <div className="brand-plate">
         <div className="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+            <path d="M4 17 Q 12 4 20 9" strokeLinecap="round" />
+            <circle cx="4" cy="17" r="2.2" fill="currentColor" stroke="none" />
+            <circle cx="20" cy="9" r="2.2" fill="currentColor" stroke="none" />
           </svg>
         </div>
         <div>
-          <h1 className="brand-title">Southern Cross</h1>
-          <div className="brand-sub">ANZ AIRWAYS OPS</div>
+          <h1 className="brand-title">Great Circle</h1>
+          <div className="brand-sub">{state.airlineName.toUpperCase()}</div>
         </div>
       </div>
 
@@ -187,7 +194,23 @@ export function SplitFlapBar({
           <span className={`season-tag-name ${season.active ? '' : 'steady'}`}>
             {season.label}
           </span>
-          <span className="season-tag-detail">{season.detail}</span>
+          <span className="season-tag-detail">
+            FUEL:{' '}
+            <strong
+              className={`mono ${
+                state.fuelPriceTier === 'spike'
+                  ? 'fuel-spike'
+                  : state.fuelPriceTier === 'elevated'
+                  ? 'fuel-high'
+                  : state.fuelPriceTier === 'low'
+                  ? 'fuel-low'
+                  : ''
+              }`}
+            >
+              {fuelCfg.short} ({Math.round(fuelCfg.mult * 100)}%)
+            </strong>{' '}
+            · {season.detail}
+          </span>
         </div>
 
         <div className="speed-rack" role="group" aria-label="Simulation speed">
@@ -234,6 +257,29 @@ export function SplitFlapBar({
             </button>
           ))}
         </div>
+
+        <button
+          id="toggle-mute-btn"
+          type="button"
+          className={`help-btn ${muted ? 'muted' : ''}`}
+          onClick={onToggleMute}
+          aria-label={muted ? 'Unmute soundscape' : 'Mute soundscape'}
+          title={muted ? 'Unmute audio' : 'Mute audio'}
+        >
+          {muted ? (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <line x1="23" y1="9" x2="17" y2="15" />
+              <line x1="17" y1="9" x2="23" y2="15" />
+            </svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+          )}
+        </button>
 
         <button
           id="open-manual-btn"

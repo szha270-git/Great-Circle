@@ -8,6 +8,8 @@ export type AircraftCategory =
   | 'widebody';
 
 export type ServiceTier = 'full-service' | 'low-cost' | 'extra-low-cost';
+export type MaintenancePolicy = 'lean' | 'standard' | 'rigorous';
+export type FuelPriceTier = 'low' | 'normal' | 'elevated' | 'spike';
 export type SimSpeed = 0 | 1 | 2 | 4;
 
 export type HazardEventType =
@@ -112,6 +114,50 @@ export interface OwnedAircraft {
   aogDaysRemaining: number;
   aogReason?: string;
   deliveredDay: number;
+  isUsed: boolean;
+  ageYears: number;
+  condition: number; // 0..100
+  fuelBurnMult: number; // 1.0 for new, 1.12..1.18 for used
+  faultRiskMult: number; // 1.0 for new, 1.25..1.45 for used
+}
+
+export interface UsedAircraftListing {
+  id: string;
+  specCode: string;
+  ageYears: number;
+  condition: number;
+  price: number;
+  discountPct: number;
+  fuelBurnMult: number;
+  faultRiskMult: number;
+  note: string;
+}
+
+export interface RivalRoute {
+  routeId: string;
+  from: string;
+  to: string;
+  serviceTier: ServiceTier;
+  dailyFrequency: number;
+  strength: number;
+}
+
+export interface RivalAirline {
+  id: string;
+  name: string;
+  code: string;
+  color: string;
+  reputation: number;
+  routes: RivalRoute[];
+}
+
+export interface RivalShareEntry {
+  rivalId: string;
+  name: string;
+  code: string;
+  color: string;
+  sharePct: number;
+  serviceTier: ServiceTier;
 }
 
 export interface Route {
@@ -132,6 +178,7 @@ export interface Route {
   loadFactor: number; // 0..1
   dailyRevenue: number;
   dailyAncillaryRevenue: number;
+  dailyCargoRevenue: number;
   dailyCost: number;
   dailyProfit: number;
   throttleFactor: number; // 0..1 if airport gate slots are oversubscribed
@@ -142,6 +189,9 @@ export interface Route {
   knockOnRiskLevel: 'Low' | 'Moderate' | 'High';
   activeAircraftCount: number;
   aogAircraftCount: number;
+  // Rival competition
+  playerSharePct: number;
+  rivalOverlap: RivalShareEntry[];
 }
 
 export interface ActiveOpsEvent {
@@ -196,6 +246,7 @@ export type Selection =
 
 export interface GameState {
   started: boolean;
+  airlineName: string;
   year: number;
   month: number; // 1..12
   day: number; // 1..30
@@ -205,6 +256,7 @@ export interface GameState {
   resumeSpeed: SimSpeed;
   cash: number;
   dailyRevenue: number;
+  dailyCargoRevenue: number;
   dailyCost: number;
   dailyDelayPenalty: number;
   dailyNetProfit: number;
@@ -212,6 +264,11 @@ export interface GameState {
   reputation: number; // 0..100
   dailyPassengers: number;
   dailyConnectingPassengers: number;
+  maintenancePolicy: MaintenancePolicy;
+  fuelPriceTier: FuelPriceTier;
+  fuelPriceMult: number;
+  usedMarket: UsedAircraftListing[];
+  rivals: RivalAirline[];
   airports: Record<string, AirportRuntime>;
   routes: Route[];
   fleet: OwnedAircraft[];

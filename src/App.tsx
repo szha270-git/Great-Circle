@@ -11,19 +11,29 @@ import {
   acquireAircraftAction,
   assignAircraftToRouteAction,
   buyGateSlotsAction,
+  buyUsedAircraftAction,
   closeRouteAction,
   createPreStartState,
   disposeAircraftAction,
   openRouteAction,
   resolveOpsEventAction,
+  setMaintenancePolicyAction,
   setRouteServiceTierAction,
   startGameWithHub,
   stepOneDay,
   unassignAircraftAction,
   upgradeHubAction,
 } from './sim/simulation';
+import {
+  playCabinChime,
+  playFlapClack,
+  playRadarPing,
+  setAudioMuted,
+  unlockAudio,
+} from './sim/sound';
 import type {
   GameState,
+  MaintenancePolicy,
   OpsResolutionChoice,
   Selection,
   ServiceTier,
@@ -46,6 +56,8 @@ export default function App() {
   const [selection, setSelection] = useState<Selection>(null);
   const [fleetDrawerOpen, setFleetDrawerOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [showRivals, setShowRivals] = useState(true);
+  const [muted, setMuted] = useState(false);
   const [focusedAircraftId, setFocusedAircraftId] = useState<string | null>(null);
   const [hoveredHubCode, setHoveredHubCode] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -55,6 +67,37 @@ export default function App() {
 
   const lastSpeedRef = useRef<SimSpeed>(1);
   const dayAccumRef = useRef(0);
+  const prevMonthRef = useRef(state.month);
+  const prevEventIdRef = useRef<number | null>(null);
+
+  // Unlock Web Audio cleanly on first pointer/touch gesture (iOS Safari requirement)
+  useEffect(() => {
+    const onFirstGesture = () => {
+      unlockAudio();
+      window.removeEventListener('pointerdown', onFirstGesture);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    return () => window.removeEventListener('pointerdown', onFirstGesture);
+  }, []);
+
+  // Sound cues on month rollover and major Operations Dispatch alerts
+  useEffect(() => {
+    if (!state.started) return;
+    if (state.month !== prevMonthRef.current) {
+      prevMonthRef.current = state.month;
+      playFlapClack();
+    }
+  }, [state.started, state.month]);
+
+  useEffect(() => {
+    const id = state.activeEvent?.id ?? null;
+    if (id !== null && id !== prevEventIdRef.current) {
+      prevEventIdRef.current = id;
+      playRadarPing();
+    } else if (id === null) {
+      prevEventIdRef.current = null;
+    }
+  }, [state.activeEvent]);
 
   // Smooth continuous simulation clock (auto-pauses during live Operations Dispatch alerts)
   useEffect(() => {
@@ -91,6 +134,15 @@ export default function App() {
   const handleSetSpeed = useCallback((speed: SimSpeed) => {
     if (speed > 0) lastSpeedRef.current = speed;
     setState((prev) => (prev.activeEvent ? prev : { ...prev, speed }));
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    unlockAudio();
+    setMuted((prev) => {
+      const next = !prev;
+      setAudioMuted(next);
+      return next;
+    });
   }, []);
 
   // Keyboard shortcuts
@@ -163,23 +215,28 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [allTutorialDone, tutorial.dismissed]);
 
-  const handleSelectHub = (hubCode: string) => {
+  const handleSelectHub = (hubCode: string, airlineName: string) => {
+    unlockAudio();
     dayAccumRef.current = 0;
-    const next = startGameWithHub(hubCode);
+    const next = startGameWithHub(hubCode, airlineName);
+    prevMonthRef.current = next.month;
     setState(next);
     setHoveredHubCode(null);
     setSelection(null);
     setTutorial(INITIAL_TUTORIAL);
+    playCabinChime();
   };
 
   const handleSelect = useCallback((sel: Selection) => {
     setSelection(sel);
     if (sel?.type === 'airport') {
-      setTutorial((prev) =>
-        prev.step1OpenedRoute && !prev.step3CheckedBacklogOrSlots
-          ? { ...prev, step3CheckedBacklogOrSlots: true }
-          : prev
-      );
+      setTutorial((prev) => {
+        if (prev.step1OpenedRoute && !prev.step3CheckedBacklogOrSlots) {
+          playCabinChime();
+          return { ...prev, step3CheckedBacklogOrSlots: true };
+        }
+        return prev;
+      });
     }
   }, []);
 
@@ -194,6 +251,7 @@ export default function App() {
         );
         if (res.routeId) {
           setSelection({ type: 'route', id: res.routeId });
+          playCabinChime();
           setTutorial((t) =>
             t.step1OpenedRoute ? t : { ...t, step1OpenedRoute: true }
           );
@@ -209,11 +267,13 @@ export default function App() {
       const next = setRouteServiceTierAction(prev, routeId, tier);
       const route = next.routes.find((r) => r.id === routeId);
       if (route && route.aircraftIds.length > 0) {
-        setTutorial((t) =>
-          t.step2ConfiguredServiceAndPlane
-            ? t
-            : { ...t, step1OpenedRoute: true, step2ConfiguredServiceAndPlane: true }
-        );
+        setTutorial((t) => {
+          if (!t.step2ConfiguredServiceAndPlane) {
+            playCabinChime();
+            return { ...t, step1OpenedRoute: true, step2ConfiguredServiceAndPlane: true };
+          }
+          return t;
+        });
       }
       return next;
     });
@@ -224,11 +284,13 @@ export default function App() {
       setState((prev) => {
         const res = assignAircraftToRouteAction(prev, aircraftId, routeId);
         if (!res.error) {
-          setTutorial((t) =>
-            t.step2ConfiguredServiceAndPlane
-              ? t
-              : { ...t, step1OpenedRoute: true, step2ConfiguredServiceAndPlane: true }
-          );
+          setTutorial((t) => {
+            if (!t.step2ConfiguredServiceAndPlane) {
+              playCabinChime();
+              return { ...t, step1OpenedRoute: true, step2ConfiguredServiceAndPlane: true };
+            }
+            return t;
+          });
         }
         return res.state;
       });
@@ -258,6 +320,20 @@ export default function App() {
     []
   );
 
+  const handleBuyUsedAircraft = useCallback((listingId: string) => {
+    setState((prev) => {
+      const res = buyUsedAircraftAction(prev, listingId);
+      if (res.aircraftId) {
+        setFocusedAircraftId(res.aircraftId);
+      }
+      return res.state;
+    });
+  }, []);
+
+  const handleSetMaintenancePolicy = useCallback((policy: MaintenancePolicy) => {
+    setState((prev) => setMaintenancePolicyAction(prev, policy));
+  }, []);
+
   const handleDisposeAircraft = useCallback((aircraftId: string) => {
     setState((prev) => disposeAircraftAction(prev, aircraftId));
     setFocusedAircraftId((cur) => (cur === aircraftId ? null : cur));
@@ -279,9 +355,13 @@ export default function App() {
 
   const handleResolveOpsEvent = useCallback((choice: OpsResolutionChoice) => {
     setState((prev) => resolveOpsEventAction(prev, choice));
-    setTutorial((t) =>
-      t.step4HandledEvent ? t : { ...t, step4HandledEvent: true }
-    );
+    setTutorial((t) => {
+      if (!t.step4HandledEvent) {
+        playCabinChime();
+        return { ...t, step4HandledEvent: true };
+      }
+      return t;
+    });
   }, []);
 
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
@@ -295,8 +375,10 @@ export default function App() {
         state={state}
         fleetDrawerOpen={fleetDrawerOpen}
         manualOpen={manualOpen}
+        muted={muted}
         onToggleFleetDrawer={() => setFleetDrawerOpen((v) => !v)}
         onToggleManual={() => setManualOpen((v) => !v)}
+        onToggleMute={handleToggleMute}
         onSetSpeed={handleSetSpeed}
       />
 
@@ -312,6 +394,7 @@ export default function App() {
         selection={selection}
         hoveredHubCode={hoveredHubCode}
         focusedAircraftId={focusedAircraftId}
+        showRivals={showRivals}
         zoom={zoom}
         pan={pan}
         onPanChange={setPan}
@@ -364,6 +447,8 @@ export default function App() {
           onAssignAircraft={handleAssignAircraft}
           onUnassignAircraft={handleUnassignAircraft}
           onAcquireAircraft={handleAcquireAircraft}
+          onBuyUsedAircraft={handleBuyUsedAircraft}
+          onSetMaintenancePolicy={handleSetMaintenancePolicy}
           onDisposeAircraft={handleDisposeAircraft}
         />
       ) : null}
@@ -385,7 +470,12 @@ export default function App() {
         />
       ) : null}
 
-      {manualOpen ? <OpsManualModal onClose={() => setManualOpen(false)} /> : null}
+      {manualOpen ? (
+        <OpsManualModal
+          fuelPriceTier={state.fuelPriceTier}
+          onClose={() => setManualOpen(false)}
+        />
+      ) : null}
 
       {state.started && state.activeEvent ? (
         <OpsDispatchModal
@@ -410,6 +500,16 @@ export default function App() {
               ) : idleCount > 0 ? (
                 <span className="idle-pip">{idleCount} IDLE</span>
               ) : null}
+            </button>
+
+            <button
+              id="toggle-rivals-btn"
+              type="button"
+              className={`control-pill ${showRivals ? 'active' : ''}`}
+              onClick={() => setShowRivals((v) => !v)}
+              title="Toggle rival airline corridors"
+            >
+              <span>Rivals</span>
             </button>
 
             <div className="zoom-group" role="group" aria-label="Map zoom controls">

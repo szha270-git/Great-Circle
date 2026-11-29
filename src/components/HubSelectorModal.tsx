@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { AIRPORTS_BY_CODE, STARTER_HUB_CODES, formatPopCompact } from '../sim/catalog';
 
 interface HubSelectorModalProps {
-  onSelectHub: (hubCode: string) => void;
+  onSelectHub: (hubCode: string, airlineName: string) => void;
   onHoverHub: (hubCode: string | null) => void;
 }
 
@@ -16,19 +17,44 @@ export function HubSelectorModal({
   onSelectHub,
   onHoverHub,
 }: HubSelectorModalProps) {
+  const [airlineName, setAirlineName] = useState('Southern Cross');
+
   return (
-    <div className="start-backdrop" role="dialog" aria-modal="true" aria-labelledby="hub-dialog-title">
+    <div
+      className="start-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="hub-dialog-title"
+    >
       <div className="start-card">
         <div className="start-header">
-          <div className="start-header-kicker">AUSTRALIA & NEW ZEALAND · JAN 2026</div>
-          <h2 id="hub-dialog-title">Select Your Starting Hub</h2>
+          <div className="start-header-kicker">
+            GREAT CIRCLE · AUSTRALIA &amp; NEW ZEALAND · JAN 2026
+          </div>
+          <h2 id="hub-dialog-title">Launch Your ANZ Airline</h2>
           <p>
             Build a resilient trans-Tasman network as real city populations compound each month.
-            Balance frequency, aircraft range, runway limits, and gate slots before terminals overcrowd.
+            Balance frequency, belly cargo, fuel cycles, maintenance policy, and rival competition.
           </p>
         </div>
 
         <div className="start-body">
+          <div className="airline-name-row">
+            <label htmlFor="airline-name-input" className="section-label" style={{ marginBottom: 0 }}>
+              Airline Name
+            </label>
+            <input
+              id="airline-name-input"
+              type="text"
+              maxLength={24}
+              value={airlineName}
+              onChange={(e) => setAirlineName(e.target.value)}
+              placeholder="Southern Cross"
+              className="airline-name-input"
+            />
+          </div>
+
+          <div className="section-label">Select Starting Hub</div>
           <div className="hub-grid">
             {STARTER_HUB_CODES.map((code) => {
               const ap = AIRPORTS_BY_CODE[code];
@@ -38,7 +64,7 @@ export function HubSelectorModal({
                   id={`choose-hub-${code}`}
                   type="button"
                   className="hub-option"
-                  onClick={() => onSelectHub(code)}
+                  onClick={() => onSelectHub(code, airlineName)}
                   onMouseEnter={() => onHoverHub(code)}
                   onMouseLeave={() => onHoverHub(null)}
                 >
@@ -59,7 +85,7 @@ export function HubSelectorModal({
 
           <div className="start-footer">
             <span>
-              <strong>Starting Allocation:</strong> $15.0M cash · 1× ATR-72 & 1× E190-E2
+              <strong>Starting Allocation:</strong> $15.0M cash · 1× ATR-72 &amp; 1× E190-E2
             </span>
             <span className="mono">DRAG BETWEEN CITIES TO OPEN ROUTES</span>
           </div>

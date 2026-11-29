@@ -2,9 +2,12 @@ import airportsData from '../data/airports.json';
 import aircraftData from '../data/aircraft.json';
 import hazardsData from '../data/hazards.json';
 import type {
+  AircraftCategory,
   AircraftSpec,
   AirportSpec,
+  FuelPriceTier,
   HazardsCatalog,
+  MaintenancePolicy,
   ServiceTier,
 } from '../types/game';
 
@@ -100,6 +103,64 @@ export const SERVICE_TIER_CONFIG: Record<ServiceTier, ServiceTierSpec> = {
     weatherRepMult: 0.68,
     tagline: 'Ultra-low fare · High ancillary · High knock-on risk',
   },
+};
+
+export interface MaintenancePolicySpec {
+  label: string;
+  costMult: number;
+  faultRiskMult: number;
+  aogDaysReduction: number;
+  dailyBasePerPlane: number;
+  summary: string;
+}
+
+export const MAINTENANCE_POLICY_CONFIG: Record<
+  MaintenancePolicy,
+  MaintenancePolicySpec
+> = {
+  lean: {
+    label: 'Lean',
+    costMult: 0.75,
+    faultRiskMult: 1.65,
+    aogDaysReduction: 0,
+    dailyBasePerPlane: 2800,
+    summary: '-25% maintenance cost · +65% technical/AOG risk',
+  },
+  standard: {
+    label: 'Standard',
+    costMult: 1.0,
+    faultRiskMult: 1.0,
+    aogDaysReduction: 0,
+    dailyBasePerPlane: 2800,
+    summary: 'Baseline preventative checks & AOG turnaround',
+  },
+  rigorous: {
+    label: 'Rigorous',
+    costMult: 1.3,
+    faultRiskMult: 0.45,
+    aogDaysReduction: 1,
+    dailyBasePerPlane: 2800,
+    summary: '+30% cost · -55% fault risk & faster AOG release',
+  },
+};
+
+export const FUEL_PRICE_CONFIG: Record<
+  FuelPriceTier,
+  { label: string; short: string; mult: number }
+> = {
+  low: { label: 'Low', short: 'LOW', mult: 0.82 },
+  normal: { label: 'Normal', short: 'NORM', mult: 1.0 },
+  elevated: { label: 'Elevated', short: 'HIGH', mult: 1.22 },
+  spike: { label: 'Spike', short: 'SPIKE', mult: 1.48 },
+};
+
+// Passive belly cargo capacity factor by aircraft category (tonnes per leg)
+export const BELLY_CARGO_TONNES: Record<AircraftCategory, number> = {
+  turboprop: 0.6,
+  'regional-jet': 1.2,
+  narrowbody: 2.6,
+  'long-narrowbody': 4.8,
+  widebody: 11.5,
 };
 
 export function getBitreBaseline(routeId: string): {

@@ -367,10 +367,51 @@ export function InspectorPanel({
                 {formatMoneyCompact(route.dailyProfit, true)}
               </div>
               <div className="stat-sub mono">
-                Anc +{formatMoneyCompact(route.dailyAncillaryRevenue)}
+                Anc +{formatMoneyCompact(route.dailyAncillaryRevenue)} · Cargo +{formatMoneyCompact(route.dailyCargoRevenue)}
               </div>
             </div>
           </div>
+
+          {route.rivalOverlap.length > 0 ? (
+            <div className="rival-share-box">
+              <div className="meter-header" style={{ marginBottom: 4 }}>
+                <span>Sector Market Share</span>
+                <span className="mono" style={{ fontSize: 11.5 }}>
+                  You {route.playerSharePct}%
+                </span>
+              </div>
+              <div className="share-bar-track">
+                <div
+                  className="share-bar-seg player"
+                  style={{ width: `${route.playerSharePct}%` }}
+                  title={`${state.airlineName}: ${route.playerSharePct}%`}
+                />
+                {route.rivalOverlap.map((rv) => (
+                  <div
+                    key={rv.rivalId}
+                    className="share-bar-seg"
+                    style={{
+                      width: `${rv.sharePct}%`,
+                      backgroundColor: rv.color,
+                    }}
+                    title={`${rv.name} (${rv.code}): ${rv.sharePct}%`}
+                  />
+                ))}
+              </div>
+              <div className="rival-share-legend">
+                <span>
+                  <i className="share-dot" style={{ background: 'var(--teal)' }} />
+                  {state.airlineName} ({route.playerSharePct}%)
+                </span>
+                {route.rivalOverlap.map((rv) => (
+                  <span key={rv.rivalId}>
+                    <i className="share-dot" style={{ background: rv.color }} />
+                    {rv.name} ({rv.sharePct}%)
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {route.unservedPassengers > 25 ? (
             <div className="callout-box warn">

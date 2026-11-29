@@ -3,10 +3,11 @@ import {
   AIRCRAFT_BY_CODE,
   AIRCRAFT_CATALOG,
   AIRPORTS_BY_CODE,
+  MAINTENANCE_POLICY_CONFIG,
   formatMoneyCompact,
 } from '../sim/catalog';
 import { checkAircraftRouteCompatibility } from '../sim/simulation';
-import type { GameState } from '../types/game';
+import type { GameState, MaintenancePolicy } from '../types/game';
 
 interface FleetDrawerProps {
   state: GameState;
@@ -17,8 +18,12 @@ interface FleetDrawerProps {
   onAssignAircraft: (aircraftId: string, routeId: string) => void;
   onUnassignAircraft: (aircraftId: string) => void;
   onAcquireAircraft: (specCode: string, mode: 'buy' | 'lease') => void;
+  onBuyUsedAircraft: (listingId: string) => void;
+  onSetMaintenancePolicy: (policy: MaintenancePolicy) => void;
   onDisposeAircraft: (aircraftId: string) => void;
 }
+
+const POLICIES: MaintenancePolicy[] = ['lean', 'standard', 'rigorous'];
 
 export function FleetDrawer({
   state,
@@ -29,11 +34,17 @@ export function FleetDrawer({
   onAssignAircraft,
   onUnassignAircraft,
   onAcquireAircraft,
+  onBuyUsedAircraft,
+  onSetMaintenancePolicy,
   onDisposeAircraft,
 }: FleetDrawerProps) {
   const [tab, setTab] = useState<'fleet' | 'market'>('fleet');
 
   const routeById = Object.fromEntries(state.routes.map((r) => [r.id, r]));
+  const activePolicy = MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy];
+  const dailyMaintTotal = Math.round(
+    state.fleet.length * activePolicy.dailyBasePerPlane * activePolicy.costMult
+  );
 
   return (
     <aside className="fleet-drawer" aria-label="Fleet and aircraft acquisition">
@@ -74,13 +85,49 @@ export function FleetDrawer({
           className={`drawer-tab ${tab === 'market' ? 'active' : ''}`}
           onClick={() => setTab('market')}
         >
-          Buy / Lease ({AIRCRAFT_CATALOG.length})
+          New &amp; Used ({state.usedMarket.length} used)
         </button>
       </div>
 
       <div className="card-body">
         {tab === 'fleet' ? (
           <>
+            {/* 3-Tier Maintenance Policy Selector */}
+            <div className="catalog-card" style={{ gap: 6 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span className="section-label" style={{ marginBottom: 0 }}>
+                  Maintenance Policy
+                </span>
+                <span className="mono row-sub">
+                  {formatMoneyCompact(dailyMaintTotal)}/day
+                </span>
+              </div>
+              <div className="segmented" role="group" aria-label="Fleet maintenance policy">
+                {POLICIES.map((p) => {
+                  const cfg = MAINTENANCE_POLICY_CONFIG[p];
+                  return (
+                    <button
+                      key={p}
+                      id={`maint-${p}`}
+                      type="button"
+                      className={`seg-btn ${state.maintenancePolicy === p ? 'active' : ''}`}
+                      onClick={() => onSetMaintenancePolicy(p)}
+                    >
+                      <span>{cfg.label}</span>
+                      <small>{Math.round(cfg.costMult * 100)}% cost</small>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="row-sub">{activePolicy.summary}</div>
+            </div>
+
             {state.monthlyLeaseTotal > 0 ? (
               <div className="callout-box info">
                 Monthly lease commitment:{' '}
@@ -118,6 +165,11 @@ export function FleetDrawer({
                       <div className="row-title">
                         <span className="mono">{ac.specCode}</span>
                         <span className="badge neutral">{ac.registration}</span>
+                        {ac.isUsed ? (
+                          <span className="badge amber">
+                            {ac.ageYears}y · {ac.condition}%
+                          </span>
+                        ) : null}
                         {isAog ? (
                           <span className="badge crimson">
                             AOG · {ac.aogDaysRemaining * 24}h
@@ -138,6 +190,9 @@ export function FleetDrawer({
                     <div className="row-sub mono">
                       {spec.seats} seats · {spec.maxRangeKm.toLocaleString()} km ·
                       Min rwy {spec.minRunwayM.toLocaleString()}m
+                      {ac.fuelBurnMult > 1.01
+                        ? ` · +${Math.round((ac.fuelBurnMult - 1) * 100)}% fuel`
+                        : ''}
                     </div>
 
                     {isAog ? (
@@ -242,6 +297,57 @@ export function FleetDrawer({
           </>
         ) : (
           <div className="item-list">
+            {/* Rotating Used Aircraft Market */}
+            {state.usedMarket.length > 0 ? (
+              <div style={{ marginBottom: 6 }}>
+                <div className="section-label">
+                  Used Market (Rotates Every 60 Days)
+                </div>
+                <div className="item-list">
+                  {state.usedMarket.map((listing) => {
+                    const spec = AIRCRAFT_BY_CODE[listing.specCode];
+                    const canBuy = state.cash >= listing.price;
+                    return (
+                      <div key={listing.id} className="catalog-card used-card">
+                        <div className="catalog-top">
+                          <div className="row-title">
+                            <span className="catalog-code">{listing.specCode}</span>
+                            <span className="badge amber">
+                              -{listing.discountPct}% OFF
+                            </span>
+                          </div>
+                          <span className="mono row-sub">
+                            {listing.ageYears}y · Cond {listing.condition}%
+                          </span>
+                        </div>
+                        <div className="row-sub">
+                          {listing.note} · {spec.seats} seats ·{' '}
+                          <span className="mono">
+                            +{Math.round((listing.fuelBurnMult - 1) * 100)}% fuel
+                          </span>
+                        </div>
+                        <button
+                          id={`buy-used-${listing.specCode}`}
+                          type="button"
+                          className="btn-primary"
+                          disabled={!canBuy}
+                          onClick={() => onBuyUsedAircraft(listing.id)}
+                        >
+                          <span>Buy Used {listing.specCode}</span>
+                          <span className="mono">
+                            {formatMoneyCompact(listing.price)}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="section-label" style={{ marginTop: 4 }}>
+              Factory New &amp; Lease
+            </div>
             {AIRCRAFT_CATALOG.map((spec) => {
               const canLease = state.cash >= spec.monthlyLeaseCost;
               const canBuy = state.cash >= spec.purchaseCost;

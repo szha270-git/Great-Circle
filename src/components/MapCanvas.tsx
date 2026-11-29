@@ -22,6 +22,7 @@ interface MapCanvasProps {
   selection: Selection;
   hoveredHubCode: string | null;
   focusedAircraftId: string | null;
+  showRivals: boolean;
   zoom: number;
   pan: { x: number; y: number };
   onPanChange: (next: { x: number; y: number }) => void;
@@ -161,6 +162,7 @@ export function MapCanvas({
   selection,
   hoveredHubCode,
   focusedAircraftId,
+  showRivals,
   zoom,
   pan,
   onPanChange,
@@ -175,6 +177,7 @@ export function MapCanvas({
   const selectionRef = useRef(selection);
   const hoveredHubRef = useRef(hoveredHubCode);
   const focusedAcRef = useRef(focusedAircraftId);
+  const showRivalsRef = useRef(showRivals);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
 
@@ -183,9 +186,10 @@ export function MapCanvas({
     selectionRef.current = selection;
     hoveredHubRef.current = hoveredHubCode;
     focusedAcRef.current = focusedAircraftId;
+    showRivalsRef.current = showRivals;
     zoomRef.current = zoom;
     panRef.current = pan;
-  }, [state, selection, hoveredHubCode, focusedAircraftId, zoom, pan]);
+  }, [state, selection, hoveredHubCode, focusedAircraftId, showRivals, zoom, pan]);
 
   const hoverAirportRef = useRef<string | null>(null);
   const hoverRouteRef = useRef<string | null>(null);
@@ -439,6 +443,39 @@ export function MapCanvas({
               `${spec.code} RANGE · ${spec.maxRangeKm.toLocaleString()} km`,
               'rgba(44, 110, 127, 0.72)'
             );
+          }
+        }
+      }
+
+      // 5b. Subtle Muted Rival Airline Corridors (optional toggle)
+      if (showRivalsRef.current && st.started) {
+        for (const rival of st.rivals) {
+          for (const rr of rival.routes) {
+            const fromSpec = AIRPORTS_BY_CODE[rr.from];
+            const toSpec = AIRPORTS_BY_CODE[rr.to];
+            if (!fromSpec || !toSpec) continue;
+
+            const pts = sampleGreatCircleScreen(
+              fromSpec.lat,
+              fromSpec.lon,
+              toSpec.lat,
+              toSpec.lon,
+              t,
+              32
+            );
+            ctx.save();
+            ctx.globalAlpha = 0.36;
+            ctx.strokeStyle = rival.color;
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([3, 5]);
+            ctx.beginPath();
+            pts.forEach(([x, y], idx) => {
+              if (idx === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
           }
         }
       }

@@ -1,13 +1,16 @@
-import { SERVICE_TIER_CONFIG } from '../sim/catalog';
-import type { ServiceTier } from '../types/game';
+import { FUEL_PRICE_CONFIG, SERVICE_TIER_CONFIG } from '../sim/catalog';
+import type { FuelPriceTier, ServiceTier } from '../types/game';
 
 interface OpsManualModalProps {
+  fuelPriceTier: FuelPriceTier;
   onClose: () => void;
 }
 
 const TIERS: ServiceTier[] = ['full-service', 'low-cost', 'extra-low-cost'];
 
-export function OpsManualModal({ onClose }: OpsManualModalProps) {
+export function OpsManualModal({ fuelPriceTier, onClose }: OpsManualModalProps) {
+  const fuelCfg = FUEL_PRICE_CONFIG[fuelPriceTier];
+
   return (
     <div
       className="modal-backdrop"
@@ -21,7 +24,7 @@ export function OpsManualModal({ onClose }: OpsManualModalProps) {
       <div className="manual-sheet">
         <div className="manual-header">
           <div>
-            <div className="start-header-kicker">SOUTHERN CROSS AIRWAYS · FIELD REFERENCE</div>
+            <div className="start-header-kicker">GREAT CIRCLE · FIELD REFERENCE</div>
             <h2 id="ops-manual-title">Operations Manual</h2>
           </div>
           <button
@@ -51,22 +54,39 @@ export function OpsManualModal({ onClose }: OpsManualModalProps) {
           </section>
 
           <section className="manual-section">
-            <h3>2. Overcrowding Rings &amp; Gate Slots</h3>
+            <h3>2. Belly Cargo &amp; Fuel Price Cycles</h3>
             <p>
-              Unserved passengers build a circular backlog ring around active airports (teal →{' '}
-              <strong style={{ color: 'var(--amber)' }}>amber</strong> →{' '}
-              <strong style={{ color: 'var(--crimson)' }}>pulsing crimson</strong>). Each daily
-              round-trip also consumes 1 gate slot at both endpoints. Overflow triggers delay fines
-              and drags down reputation.
+              <strong>Belly Cargo:</strong> Every active flight carries passive freight in the
+              lower hold, scaling sharply on <code>A321XLR</code> and <code>B787-9</code> widebodies
+              to cushion cash flow during off-peak passenger months.
             </p>
             <p className="manual-tip">
-              <strong>Relief levers:</strong> Add aircraft frequency, upgauge to larger seats per
-              slot, buy <strong>+2 Gate Slots</strong>, or establish a <strong>Secondary Hub</strong>.
+              <strong>Current Jet Fuel Index:</strong>{' '}
+              <span className="mono">
+                {fuelCfg.label.toUpperCase()} ({Math.round(fuelCfg.mult * 100)}%)
+              </span>
+              . Fuel cycles across quarters (Low → Normal → Elevated → Spike), rewarding modern
+              fuel-efficient frames over older used jets.
             </p>
           </section>
 
           <section className="manual-section">
-            <h3>3. Route Service Tiers</h3>
+            <h3>3. Overcrowding Rings, Gate Slots &amp; Rivals</h3>
+            <p>
+              Unserved passengers build a circular backlog ring around active airports (teal →{' '}
+              <strong style={{ color: 'var(--amber)' }}>amber</strong> →{' '}
+              <strong style={{ color: 'var(--crimson)' }}>pulsing crimson</strong>). Each daily
+              round-trip consumes 1 gate slot at both endpoints.
+            </p>
+            <p>
+              <strong>Rival Airlines:</strong> <em>Tasman Link</em> and <em>Apex Pacific</em>{' '}
+              gradually expand onto lucrative trunk routes, competing for market share based on
+              frequency, service tier, and reputation. Toggle rival arcs on/off from the map controls.
+            </p>
+          </section>
+
+          <section className="manual-section">
+            <h3>4. Route Service Tiers</h3>
             <div className="manual-tier-list">
               {TIERS.map((key) => {
                 const cfg = SERVICE_TIER_CONFIG[key];
@@ -86,30 +106,21 @@ export function OpsManualModal({ onClose }: OpsManualModalProps) {
           </section>
 
           <section className="manual-section">
-            <h3>4. Regional Hazards &amp; AOG Maintenance</h3>
+            <h3>5. Maintenance Policy, Used Jets &amp; Hazards</h3>
             <ul className="manual-list">
               <li>
-                <strong>BITRE Trunk Risk:</strong> Dense corridors (SYD–MEL, BNE–SYD, CBR–SYD) carry
-                higher baseline cancellation &amp; curfew knock-on pressure (~3.9–4.6%), amplified by
-                tight Low-Cost / ULCC turnarounds.
+                <strong>Maintenance Policy:</strong> Choose <em>Lean</em> (-25% cost, +65% fault risk),{' '}
+                <em>Standard</em>, or <em>Rigorous</em> (+30% cost, -55% fault risk &amp; faster AOG
+                release) in Fleet &amp; Hangar.
               </li>
               <li>
-                <strong>BNE / OOL / CNS:</strong> Summer thunderstorms, ramp flooding &amp; lightning strikes.
+                <strong>Used Market:</strong> Rotating pre-owned frames cost 32–45% less upfront
+                but burn 12–18% more fuel and carry higher technical fault risk.
               </li>
               <li>
-                <strong>AKL:</strong> Winter morning radiation fog (May–Aug).
-              </li>
-              <li>
-                <strong>WLG / ZQN:</strong> Cook Strait wind shear &amp; alpine low cloud causing costly
-                diversions to alternate airports.
-              </li>
-              <li>
-                <strong>AOG Grounding:</strong> Lightning strikes or technical snags ground the specific
-                aircraft for <strong>24–72h</strong> (1–3 days). Swap in a spare plane to keep the route flying.
-              </li>
-              <li>
-                <strong>Controllable vs. Weather:</strong> Skimping on controllable mechanical or
-                schedule delays risks Australian Consumer Law (ACL) penalties and sharp reputation drops.
+                <strong>Regional Hazards &amp; AOG:</strong> Summer storms/lightning (BNE/OOL/CNS),
+                winter fog (AKL), wind-shear/alpine diversions (WLG/ZQN), and trunk curfew
+                knock-ons (SYD/MEL). Lightning or technical faults ground the aircraft for 24–72h.
               </li>
             </ul>
           </section>
