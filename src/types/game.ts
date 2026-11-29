@@ -1,4 +1,5 @@
-export type CountryCode = 'AU' | 'NZ';
+export type CountryCode = 'AU' | 'NZ' | 'FJ' | 'ID' | 'SG' | 'TW' | 'HK' | 'JP';
+export type MapViewMode = 'anz' | 'apac';
 export type SeasonProfile = 'standard' | 'ski-winter' | 'tropical-winter';
 export type AircraftCategory =
   | 'turboprop'
@@ -84,6 +85,8 @@ export interface AirportSpec {
   businessIndex: number;
   leisureIndex: number;
   starterHub: boolean;
+  isApacGateway?: boolean;
+  cargoIndex?: number;
   seasonProfile: SeasonProfile;
   labelOffset: [number, number];
 }
@@ -209,6 +212,10 @@ export interface Route {
   dailyProfit: number;
   throttleFactor: number; // 0..1 if airport gate slots are oversubscribed
   seasonMultiplier: number;
+  seasonYieldMultiplier: number;
+  seasonLabel?: string;
+  hubFeedSpokes: number;
+  hubFeedBonusPct: number;
   hasDrivingPenalty: boolean;
   // BITRE & operational risk telemetry
   cancelRiskPct: number;
@@ -275,6 +282,8 @@ export interface GameState {
   gameMode: GameMode;
   startingHubCode: string;
   airlineName: string;
+  apacUnlocked: boolean;
+  apacEligible: boolean;
   year: number;
   month: number; // 1..12
   day: number; // 1..30
@@ -296,6 +305,7 @@ export interface GameState {
   totalPassengersCarried: number;
   cumulativeCargoRevenue: number;
   weatherEventsResolvedHighRep: number;
+  winterHighLoadDays: number;
   maxActiveRoutes: number;
   peakFleetSize: number;
   maintenancePolicy: MaintenancePolicy;

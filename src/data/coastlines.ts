@@ -227,11 +227,228 @@ export const STEWART_ISLAND: GeoPolygon = [
   [167.55, -47.15],
 ];
 
-export const ALL_COASTLINES: GeoPolygon[] = [
+// Asia-Pacific landmasses for APAC regional view
+export const FIJI_VITI_LEVU: GeoPolygon = [
+  [177.28, -17.75],
+  [177.75, -17.35],
+  [178.48, -17.52],
+  [178.65, -18.08],
+  [178.05, -18.28],
+  [177.38, -18.14],
+];
+
+export const FIJI_VANUA_LEVU: GeoPolygon = [
+  [178.52, -16.82],
+  [179.22, -16.38],
+  [179.92, -16.22],
+  [179.68, -16.65],
+  [178.95, -16.92],
+];
+
+export const NEW_GUINEA: GeoPolygon = [
+  [131.0, -1.5],
+  [134.2, -1.0],
+  [137.8, -1.9],
+  [141.0, -2.6],
+  [145.6, -4.5],
+  [148.2, -7.2],
+  [150.7, -10.3],
+  [148.0, -10.1],
+  [144.8, -8.2],
+  [141.2, -9.1],
+  [138.6, -8.1],
+  [135.4, -4.6],
+  [132.4, -4.0],
+];
+
+export const SUMATRA: GeoPolygon = [
+  [95.3, 5.5],
+  [98.7, 3.6],
+  [101.8, 1.5],
+  [104.2, -1.1],
+  [105.8, -5.8],
+  [104.2, -5.5],
+  [102.0, -3.5],
+  [99.6, -0.5],
+  [97.4, 2.3],
+];
+
+export const JAVA: GeoPolygon = [
+  [105.4, -6.4],
+  [108.5, -6.7],
+  [111.5, -6.7],
+  [114.4, -7.8],
+  [114.3, -8.6],
+  [111.0, -8.2],
+  [107.6, -7.5],
+  [105.5, -6.9],
+];
+
+export const BALI_LOMBOK: GeoPolygon = [
+  [114.45, -8.12],
+  [115.65, -8.28],
+  [115.72, -8.78],
+  [115.12, -8.85],
+  [114.52, -8.45],
+];
+
+export const BORNEO: GeoPolygon = [
+  [109.2, 1.5],
+  [112.5, 3.1],
+  [115.5, 5.2],
+  [117.2, 6.9],
+  [118.9, 5.2],
+  [117.6, 1.1],
+  [116.2, -3.7],
+  [113.8, -3.4],
+  [110.2, -2.9],
+  [108.9, 0.2],
+];
+
+export const SULAWESI: GeoPolygon = [
+  [119.3, -5.5],
+  [120.3, -3.2],
+  [121.6, -1.5],
+  [124.9, 1.5],
+  [125.1, 0.9],
+  [122.4, -0.5],
+  [123.0, -3.5],
+  [122.3, -4.8],
+  [120.5, -4.5],
+  [119.5, -5.6],
+];
+
+export const PHILIPPINES_LUZON: GeoPolygon = [
+  [120.0, 18.4],
+  [122.3, 18.3],
+  [122.6, 15.8],
+  [124.0, 13.0],
+  [122.5, 13.2],
+  [120.6, 14.1],
+  [119.8, 16.2],
+];
+
+export const PHILIPPINES_MINDANAO: GeoPolygon = [
+  [122.2, 7.2],
+  [125.5, 9.7],
+  [126.5, 7.6],
+  [125.4, 5.7],
+  [123.5, 7.1],
+];
+
+export const TAIWAN: GeoPolygon = [
+  [121.55, 25.28],
+  [121.95, 24.95],
+  [121.6, 23.8],
+  [120.9, 22.0],
+  [120.22, 22.65],
+  [120.15, 23.65],
+  [120.8, 24.85],
+];
+
+export const SE_EAST_ASIA_MAINLAND: GeoPolygon = [
+  // Malay Peninsula / Singapore -> Indochina -> South China / Hong Kong -> Korea -> off-canvas closure
+  [72.0, 22.0],
+  [97.5, 16.5],
+  [98.6, 11.2],
+  [100.3, 6.2],
+  [101.4, 3.0],
+  [103.6, 1.25],
+  [104.25, 1.4],
+  [103.4, 4.2],
+  [101.8, 6.8],
+  [100.2, 13.4],
+  [102.5, 12.2],
+  [104.8, 8.7],
+  [107.2, 10.6],
+  [109.2, 13.2],
+  [108.4, 16.1],
+  [106.2, 18.6],
+  [108.1, 21.4],
+  [110.5, 20.6],
+  [113.5, 22.1],
+  [114.4, 22.4],
+  [116.8, 23.4],
+  [119.6, 25.8],
+  [121.9, 29.8],
+  [121.8, 31.4],
+  [120.2, 34.4],
+  [122.6, 37.3],
+  [119.8, 38.8],
+  [121.6, 40.5],
+  [124.2, 39.8],
+  [126.2, 37.5],
+  [126.5, 34.6],
+  [129.1, 35.1],
+  [129.4, 37.6],
+  [127.6, 39.6],
+  [132.0, 44.0],
+  [132.0, 58.0],
+  [72.0, 58.0],
+];
+
+export const JAPAN_KYUSHU: GeoPolygon = [
+  [130.0, 33.8],
+  [131.7, 33.5],
+  [131.4, 31.4],
+  [130.2, 31.2],
+  [129.6, 32.8],
+];
+
+export const JAPAN_HONSHU: GeoPolygon = [
+  [130.9, 34.1],
+  [133.2, 35.5],
+  [136.6, 37.2],
+  [139.0, 38.2],
+  [140.4, 41.2],
+  [141.6, 41.2],
+  [142.0, 39.5],
+  [140.9, 36.2],
+  [140.4, 35.0],
+  [139.7, 35.5],
+  [138.9, 34.8],
+  [137.0, 34.6],
+  [135.7, 33.5],
+  [134.8, 34.6],
+  [132.2, 34.2],
+];
+
+export const JAPAN_HOKKAIDO: GeoPolygon = [
+  [140.1, 41.8],
+  [141.6, 45.4],
+  [145.3, 43.3],
+  [143.2, 42.0],
+  [140.7, 41.5],
+];
+
+export const ANZ_COASTLINES: GeoPolygon[] = [
   AUSTRALIA_MAINLAND,
   TASMANIA,
   KANGAROO_ISLAND,
   NZ_NORTH_ISLAND,
   NZ_SOUTH_ISLAND,
   STEWART_ISLAND,
+];
+
+export const APAC_EXTRA_COASTLINES: GeoPolygon[] = [
+  FIJI_VITI_LEVU,
+  FIJI_VANUA_LEVU,
+  NEW_GUINEA,
+  SUMATRA,
+  JAVA,
+  BALI_LOMBOK,
+  BORNEO,
+  SULAWESI,
+  PHILIPPINES_LUZON,
+  PHILIPPINES_MINDANAO,
+  TAIWAN,
+  SE_EAST_ASIA_MAINLAND,
+  JAPAN_KYUSHU,
+  JAPAN_HONSHU,
+  JAPAN_HOKKAIDO,
+];
+
+export const ALL_COASTLINES: GeoPolygon[] = [
+  ...ANZ_COASTLINES,
+  ...APAC_EXTRA_COASTLINES,
 ];

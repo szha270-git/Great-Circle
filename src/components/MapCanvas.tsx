@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { ALL_COASTLINES } from '../data/coastlines';
-import { AIRCRAFT_BY_CODE, AIRPORTS, AIRPORTS_BY_CODE } from '../sim/catalog';
+import { ALL_COASTLINES, ANZ_COASTLINES } from '../data/coastlines';
+import {
+  AIRCRAFT_BY_CODE,
+  AIRPORTS,
+  AIRPORTS_BY_CODE,
+  APAC_GATEWAY_CODES,
+} from '../sim/catalog';
 import {
   createMapTransform,
   distanceToPolyline,
@@ -19,7 +24,12 @@ import {
   getMaxAdditionalRoundTrips,
   routeKey,
 } from '../sim/simulation';
-import type { AircraftCategory, GameState, Selection } from '../types/game';
+import type {
+  AircraftCategory,
+  GameState,
+  MapViewMode,
+  Selection,
+} from '../types/game';
 
 interface MapCanvasProps {
   state: GameState;
@@ -27,10 +37,12 @@ interface MapCanvasProps {
   hoveredHubCode: string | null;
   focusedAircraftId: string | null;
   showRivals: boolean;
+  viewMode: MapViewMode;
   zoom: number;
   pan: { x: number; y: number };
   onPanChange: (next: { x: number; y: number }) => void;
   onZoomChange: (nextZoom: number) => void;
+  onSwitchViewMode: (mode: MapViewMode) => void;
   onSelect: (sel: Selection) => void;
   onCreateRoute: (fromCode: string, toCode: string) => void;
 }
@@ -52,6 +64,15 @@ interface PlaneHitBox {
   y: number;
   routeId: string;
   aircraftId: string;
+}
+
+interface EdgeMarkerHitBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  routeId: string;
+  gatewayCode: string;
 }
 
 const COLORS = {
@@ -167,10 +188,12 @@ export function MapCanvas({
   hoveredHubCode,
   focusedAircraftId,
   showRivals,
+  viewMode,
   zoom,
   pan,
   onPanChange,
   onZoomChange,
+  onSwitchViewMode,
   onSelect,
   onCreateRoute,
 }: MapCanvasProps) {
@@ -182,6 +205,7 @@ export function MapCanvas({
   const hoveredHubRef = useRef(hoveredHubCode);
   const focusedAcRef = useRef(focusedAircraftId);
   const showRivalsRef = useRef(showRivals);
+  const viewModeRef = useRef<MapViewMode>(viewMode);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
 
@@ -191,13 +215,24 @@ export function MapCanvas({
     hoveredHubRef.current = hoveredHubCode;
     focusedAcRef.current = focusedAircraftId;
     showRivalsRef.current = showRivals;
+    viewModeRef.current = viewMode;
     zoomRef.current = zoom;
     panRef.current = pan;
-  }, [state, selection, hoveredHubCode, focusedAircraftId, showRivals, zoom, pan]);
+  }, [
+    state,
+    selection,
+    hoveredHubCode,
+    focusedAircraftId,
+    showRivals,
+    viewMode,
+    zoom,
+    pan,
+  ]);
 
   const hoverAirportRef = useRef<string | null>(null);
   const hoverRouteRef = useRef<string | null>(null);
   const planeHitsRef = useRef<PlaneHitBox[]>([]);
+  const edgeHitsRef = useRef<EdgeMarkerHitBox[]>([]);
   const transformRef = useRef<MapTransform>(createMapTransform(1280, 720));
   const simClockRef = useRef(0);
 
@@ -245,6 +280,7 @@ export function MapCanvas({
       const hoverRt = hoverRouteRef.current;
       const hubPreview = hoveredHubRef.current;
       const focusedAcId = focusedAcRef.current;
+      const curViewMode = viewModeRef.current;
 
       if (st.started && st.speed > 0) {
         simClockRef.current += dt * st.speed;
@@ -253,8 +289,18 @@ export function MapCanvas({
       const rect = canvas.getBoundingClientRect();
       const width = rect.width;
       const height = rect.height;
-      const t = createMapTransform(width, height, zoomRef.current, panRef.current.x, panRef.current.y);
+      const t = createMapTransform(
+        width,
+        height,
+        zoomRef.current,
+        panRef.current.x,
+        panRef.current.y,
+        curViewMode
+      );
       transformRef.current = t;
+      if (canvas.dataset.viewMode !== curViewMode) {
+        canvas.dataset.viewMode = curViewMode;
+      }
 
       // 1. Archival Paper Fill
       ctx.fillStyle = COLORS.paperBg;
@@ -267,8 +313,12 @@ export function MapCanvas({
       ctx.font = '500 9.5px "IBM Plex Mono", monospace';
       ctx.fillStyle = 'rgba(30, 34, 38, 0.25)';
 
-      for (let lon = 115; lon <= 180; lon += 10) {
-        const [x1, y1] = project(lon, -9, t);
+      const lonStart = curViewMode === 'apac' ? 100 : 115;
+      const lonStep = curViewMode === 'apac' ? 20 : 10;
+      const topLat = curViewMode === 'apac' ? 45 : -9;
+
+      for (let lon = lonStart; lon <= 180; lon += lonStep) {
+        const [x1, y1] = project(lon, topLat, t);
         const [x2, y2] = project(lon, -49, t);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
@@ -280,45 +330,67 @@ export function MapCanvas({
         }
       }
 
-      for (let lat = -15; lat >= -45; lat -= 10) {
-        const [x1, y1] = project(110, lat, t);
-        const [x2, y2] = project(182, lat, t);
+      const latList =
+        curViewMode === 'apac'
+          ? [40, 20, 0, -20, -40]
+          : [-15, -25, -35, -45];
+      for (const lat of latList) {
+        const [x1, y1] = project(curViewMode === 'apac' ? 96 : 110, lat, t);
+        const [x2, y2] = project(184, lat, t);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
 
         if (y1 > 74 && y1 < height - 24) {
-          ctx.fillText(`${Math.abs(lat)}°S`, 10, y1 - 4);
+          const latLabel =
+            lat === 0 ? 'EQUATOR' : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
+          ctx.fillText(latLabel, 10, y1 - 4);
         }
       }
 
-      // Tropic of Capricorn reference dash
-      const [, tropicY] = project(130, -23.436, t);
-      if (tropicY > 70 && tropicY < height - 24) {
+      // Tropic of Capricorn reference dash (ANZ) or Equator accent (APAC)
+      const refLineLat = curViewMode === 'apac' ? 0 : -23.436;
+      const refLineLabel =
+        curViewMode === 'apac' ? 'EQUATOR · 0°' : 'TROPIC OF CAPRICORN';
+      const [, refY] = project(130, refLineLat, t);
+      if (refY > 70 && refY < height - 24) {
         ctx.setLineDash([4, 6]);
-        ctx.strokeStyle = 'rgba(30, 34, 38, 0.09)';
+        ctx.strokeStyle = 'rgba(30, 34, 38, 0.1)';
         ctx.beginPath();
-        ctx.moveTo(0, tropicY);
-        ctx.lineTo(width, tropicY);
+        ctx.moveTo(0, refY);
+        ctx.lineTo(width, refY);
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = 'rgba(30, 34, 38, 0.22)';
-        ctx.fillText('TROPIC OF CAPRICORN', width - 150, tropicY - 4);
+        ctx.fillText(refLineLabel, width - (curViewMode === 'apac' ? 100 : 150), refY - 4);
       }
       ctx.restore();
 
       // 3. Cartographic Ocean Typography
       ctx.save();
-      ctx.font = '500 11px "IBM Plex Mono", monospace';
+      ctx.font =
+        curViewMode === 'apac'
+          ? '500 9.5px "IBM Plex Mono", monospace'
+          : '500 11px "IBM Plex Mono", monospace';
       ctx.fillStyle = COLORS.seaLabel;
       ctx.textAlign = 'center';
-      const seaLabels: [string, number, number][] = [
-        ['TASMAN SEA', 161.2, -37.2],
-        ['CORAL SEA', 159.5, -18.5],
-        ['INDIAN OCEAN', 110.2, -28.2],
-        ['SOUTHERN OCEAN', 132.5, -42.5],
-      ];
+      const seaLabels: [string, number, number][] =
+        curViewMode === 'apac'
+          ? [
+              ['TASMAN SEA', 161.2, -37.2],
+              ['CORAL SEA', 160.5, -18.5],
+              ['SOUTH CHINA SEA', 114.2, 13.5],
+              ['PHILIPPINE SEA', 135.5, 19.5],
+              ['PACIFIC OCEAN', 164.0, 14.0],
+              ['INDIAN OCEAN', 105.0, -24.0],
+            ]
+          : [
+              ['TASMAN SEA', 161.2, -37.2],
+              ['CORAL SEA', 159.5, -18.5],
+              ['INDIAN OCEAN', 110.2, -28.2],
+              ['SOUTHERN OCEAN', 132.5, -42.5],
+            ];
       for (const [label, lon, lat] of seaLabels) {
         const [sx, sy] = project(lon, lat, t);
         ctx.fillText(label.split('').join(' '), sx, sy);
@@ -330,9 +402,12 @@ export function MapCanvas({
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
 
+      const coastlines =
+        curViewMode === 'apac' ? ALL_COASTLINES : ANZ_COASTLINES;
+
       // Soft depth offset
       ctx.fillStyle = COLORS.landShadow;
-      for (const poly of ALL_COASTLINES) {
+      for (const poly of coastlines) {
         ctx.beginPath();
         poly.forEach(([lon, lat], idx) => {
           const [x, y] = project(lon, lat, t);
@@ -347,7 +422,7 @@ export function MapCanvas({
       ctx.fillStyle = COLORS.landFill;
       ctx.strokeStyle = COLORS.ink;
       ctx.lineWidth = 1.35;
-      for (const poly of ALL_COASTLINES) {
+      for (const poly of coastlines) {
         ctx.beginPath();
         poly.forEach(([lon, lat], idx) => {
           const [x, y] = project(lon, lat, t);
@@ -726,6 +801,8 @@ export function MapCanvas({
       const pulsePhase = (Math.sin(ts / 260) + 1) / 2;
 
       for (const spec of AIRPORTS) {
+        if (curViewMode === 'anz' && spec.isApacGateway) continue;
+
         const ap = st.airports[spec.code];
         const [x, y] = project(spec.lon, spec.lat, t);
 
@@ -735,14 +812,19 @@ export function MapCanvas({
         const isSnapTarget = drag.mode === 'route' && drag.snapTargetCode === spec.code;
         const isHub = ap?.isHub ?? false;
         const isConnected = ap?.isConnected ?? false;
+        const isGateway = Boolean(spec.isApacGateway);
+        const isLockedGateway = isGateway && !st.apacUnlocked;
         const slotOverflow = ap ? ap.usedSlots > ap.gateSlots : false;
         const pressure = ap?.pressure ?? 0;
 
         ctx.save();
+        if (isLockedGateway) {
+          ctx.globalAlpha = isSelected || isHovered ? 0.85 : 0.52;
+        }
 
         // Mini Metro Overcrowding Ring around connected airports
         if (isConnected && ap) {
-          const ringR = isHub ? 15 : 12;
+          const ringR = isHub ? 15 : isGateway ? 13 : 12;
 
           // Subtle capacity frame
           ctx.beginPath();
@@ -834,7 +916,7 @@ export function MapCanvas({
         if (isHub) {
           // Iconic double-ring Hub station
           ctx.beginPath();
-          ctx.arc(x, y, 8.8, 0, Math.PI * 2);
+          ctx.arc(x, y, curViewMode === 'apac' && zoomRef.current < 1.25 ? 7.4 : 8.8, 0, Math.PI * 2);
           ctx.fillStyle = COLORS.paperBg;
           ctx.fill();
           ctx.strokeStyle = COLORS.ink;
@@ -842,8 +924,30 @@ export function MapCanvas({
           ctx.stroke();
 
           ctx.beginPath();
-          ctx.arc(x, y, 4.4, 0, Math.PI * 2);
+          ctx.arc(x, y, curViewMode === 'apac' && zoomRef.current < 1.25 ? 3.8 : 4.4, 0, Math.PI * 2);
           ctx.fillStyle = ap.isPrimaryHub ? COLORS.teal : COLORS.brass;
+          ctx.fill();
+        } else if (isGateway) {
+          // Distinct brass-accented APAC international gateway ring
+          ctx.beginPath();
+          ctx.arc(x, y, 7.6, 0, Math.PI * 2);
+          ctx.fillStyle = isConnected ? COLORS.ink : COLORS.paperBg;
+          ctx.fill();
+          if (isLockedGateway) {
+            ctx.setLineDash([2.5, 2.5]);
+          }
+          ctx.strokeStyle = isLockedGateway ? COLORS.slate : COLORS.brass;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.beginPath();
+          ctx.arc(x, y, 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = isConnected
+            ? COLORS.brass
+            : isLockedGateway
+            ? COLORS.slate
+            : COLORS.brass;
           ctx.fill();
         } else if (isConnected) {
           ctx.beginPath();
@@ -857,7 +961,7 @@ export function MapCanvas({
           ctx.fill();
         } else {
           ctx.beginPath();
-          ctx.arc(x, y, 5.2, 0, Math.PI * 2);
+          ctx.arc(x, y, curViewMode === 'apac' && zoomRef.current < 1.25 ? 4.2 : 5.2, 0, Math.PI * 2);
           ctx.fillStyle = COLORS.paperBg;
           ctx.fill();
           ctx.strokeStyle = isHovered ? COLORS.ink : 'rgba(30, 34, 38, 0.72)';
@@ -865,30 +969,60 @@ export function MapCanvas({
           ctx.stroke();
         }
 
-        // Crisp Archival City & IATA Label
-        const [ox, oy] = spec.labelOffset;
-        const alignRight = ox < 0;
-        const lx = x + ox;
-        const ly = y + oy;
+        // Crisp Archival City & IATA Label (compact density in zoomed-out APAC view to avoid mobile overlap)
+        const compactApacMinor =
+          curViewMode === 'apac' &&
+          zoomRef.current < 1.35 &&
+          !isGateway &&
+          !isHub &&
+          !isConnected &&
+          !isHovered &&
+          !isSelected;
 
-        ctx.textAlign = alignRight ? 'right' : ox === 0 ? 'center' : 'left';
-        ctx.textBaseline = 'middle';
+        if (!compactApacMinor) {
+          const [ox, oy] = spec.labelOffset;
+          const alignRight = ox < 0;
+          const lx = x + ox;
+          const ly = y + oy;
 
-        ctx.font = isHub
-          ? '700 11.5px "IBM Plex Mono", monospace'
-          : '600 10.5px "IBM Plex Mono", monospace';
-        ctx.lineWidth = 3.2;
-        ctx.strokeStyle = COLORS.paperBg;
-        ctx.strokeText(spec.code, lx, ly);
-        ctx.fillStyle = isHub ? COLORS.ink : isConnected ? COLORS.ink : COLORS.inkMuted;
-        ctx.fillText(spec.code, lx, ly);
+          ctx.textAlign = alignRight ? 'right' : ox === 0 ? 'center' : 'left';
+          ctx.textBaseline = 'middle';
 
-        ctx.font = '500 9.5px "DM Sans", sans-serif';
-        ctx.lineWidth = 2.8;
-        ctx.strokeStyle = COLORS.paperBg;
-        ctx.strokeText(spec.name, lx, ly + 11.5);
-        ctx.fillStyle = isConnected || isHovered ? COLORS.inkMuted : 'rgba(88, 96, 104, 0.72)';
-        ctx.fillText(spec.name, lx, ly + 11.5);
+          ctx.font =
+            isHub || isGateway
+              ? '700 11px "IBM Plex Mono", monospace'
+              : '600 10px "IBM Plex Mono", monospace';
+          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = COLORS.paperBg;
+          const codeLabel = isLockedGateway ? `${spec.code} 🔒` : spec.code;
+          ctx.strokeText(codeLabel, lx, ly);
+          ctx.fillStyle = isLockedGateway
+            ? COLORS.slate
+            : isHub || isGateway || isConnected
+            ? COLORS.ink
+            : COLORS.inkMuted;
+          ctx.fillText(codeLabel, lx, ly);
+
+          const showCityName =
+            curViewMode === 'anz' ||
+            isGateway ||
+            isHub ||
+            isHovered ||
+            isSelected ||
+            zoomRef.current >= 1.35;
+
+          if (showCityName) {
+            ctx.font = '500 9.2px "DM Sans", sans-serif';
+            ctx.lineWidth = 2.8;
+            ctx.strokeStyle = COLORS.paperBg;
+            ctx.strokeText(spec.name, lx, ly + 11);
+            ctx.fillStyle =
+              isConnected || isHovered || isGateway
+                ? COLORS.inkMuted
+                : 'rgba(88, 96, 104, 0.72)';
+            ctx.fillText(spec.name, lx, ly + 11);
+          }
+        }
 
         ctx.restore();
       }
@@ -1016,6 +1150,127 @@ export function MapCanvas({
         canvas.dataset.renderedAircraftCount = renderedCountStr;
       }
 
+      // 8c. Edge-of-Map Directional Markers for active APAC flights when viewing ANZ
+      const edgeHits: EdgeMarkerHitBox[] = [];
+      if (curViewMode === 'anz') {
+        const marginLeft = 48;
+        const marginRight = width - 48;
+        const marginTop = 94;
+        const marginBottom = height - 96;
+
+        const isInside = (px: number, py: number) =>
+          px >= marginLeft &&
+          px <= marginRight &&
+          py >= marginTop &&
+          py <= marginBottom;
+
+        for (const route of st.routes) {
+          const fromIsApac = APAC_GATEWAY_CODES.has(route.from);
+          const toIsApac = APAC_GATEWAY_CODES.has(route.to);
+          if (fromIsApac === toIsApac) continue;
+
+          const anzCode = fromIsApac ? route.to : route.from;
+          const apacCode = fromIsApac ? route.from : route.to;
+          const anzSpec = AIRPORTS_BY_CODE[anzCode];
+          const apacSpec = AIRPORTS_BY_CODE[apacCode];
+          if (!anzSpec || !apacSpec) continue;
+
+          const [gx, gy] = project(apacSpec.lon, apacSpec.lat, t);
+          if (isInside(gx, gy)) continue;
+
+          const pts = sampleGreatCircleScreen(
+            anzSpec.lat,
+            anzSpec.lon,
+            apacSpec.lat,
+            apacSpec.lon,
+            t,
+            40
+          );
+
+          // Find first segment exiting the inner screen box
+          let exitX = Math.max(marginLeft, Math.min(marginRight, gx));
+          let exitY = Math.max(marginTop, Math.min(marginBottom, gy));
+          let dirAngle = Math.atan2(gy - pts[0][1], gx - pts[0][0]);
+
+          for (let i = 1; i < pts.length; i++) {
+            const [x1, y1] = pts[i - 1];
+            const [x2, y2] = pts[i];
+            if (isInside(x1, y1) && !isInside(x2, y2)) {
+              const dx = x2 - x1;
+              const dy = y2 - y1;
+              let bestT = 1;
+              if (dx !== 0) {
+                const tx =
+                  dx > 0 ? (marginRight - x1) / dx : (marginLeft - x1) / dx;
+                if (tx >= 0 && tx < bestT) bestT = tx;
+              }
+              if (dy !== 0) {
+                const ty =
+                  dy > 0 ? (marginBottom - y1) / dy : (marginTop - y1) / dy;
+                if (ty >= 0 && ty < bestT) bestT = ty;
+              }
+              exitX = x1 + dx * bestT;
+              exitY = y1 + dy * bestT;
+              dirAngle = Math.atan2(dy, dx);
+              break;
+            }
+          }
+
+          const arrowChar =
+            dirAngle < -2.35 || dirAngle > 2.35
+              ? '←'
+              : dirAngle < -0.78
+              ? dirAngle < -1.9
+                ? '↖'
+                : dirAngle > -1.25
+                ? '↗'
+                : '↑'
+              : dirAngle < 0.78
+              ? '→'
+              : '↘';
+          const hasFlyingPlane = route.activeAircraftCount > 0;
+          const label = `${arrowChar} ${apacCode}`;
+
+          ctx.save();
+          ctx.font = '700 10px "IBM Plex Mono", monospace';
+          const tw = ctx.measureText(label).width;
+          const pw = tw + (hasFlyingPlane ? 22 : 14);
+          const ph = 20;
+          const bx = Math.max(10, Math.min(width - pw - 10, exitX - pw / 2));
+          const by = Math.max(76, Math.min(height - ph - 74, exitY - ph / 2));
+
+          drawRoundedRect(ctx, bx, by, pw, ph, 6);
+          ctx.fillStyle = hasFlyingPlane ? '#1E2226' : '#FBF9F3';
+          ctx.fill();
+          ctx.strokeStyle = hasFlyingPlane ? COLORS.brass : COLORS.ink;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+
+          if (hasFlyingPlane) {
+            ctx.beginPath();
+            ctx.arc(bx + 9, by + ph / 2, 3, 0, Math.PI * 2);
+            ctx.fillStyle = COLORS.brass;
+            ctx.fill();
+          }
+
+          ctx.fillStyle = hasFlyingPlane ? '#F7F4EC' : COLORS.ink;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, bx + (hasFlyingPlane ? 16 : 7), by + ph / 2 + 0.5);
+          ctx.restore();
+
+          edgeHits.push({
+            x: bx,
+            y: by,
+            w: pw,
+            h: ph,
+            routeId: route.id,
+            gatewayCode: apacCode,
+          });
+        }
+      }
+      edgeHitsRef.current = edgeHits;
+
       // 9. Minimalist Cartographic Compass & Scale Bar (Bottom-Right when no inspector, else subtle top-left below bar)
       ctx.save();
       const compX = 36;
@@ -1038,9 +1293,15 @@ export function MapCanvas({
       ctx.textAlign = 'center';
       ctx.fillText('N', compX, compY - 16);
 
-      // Scale bar (1000 km at reference latitude)
-      const [sx1] = project(130, -30.5, t);
-      const [sx2] = project(130 + 1000 / (111.32 * Math.cos((-30.5 * Math.PI) / 180)), -30.5, t);
+      // Scale bar (1,000 km in ANZ, 2,000 km in APAC)
+      const scaleKm = curViewMode === 'apac' ? 2000 : 1000;
+      const refScaleLat = curViewMode === 'apac' ? -8.0 : -30.5;
+      const [sx1] = project(130, refScaleLat, t);
+      const [sx2] = project(
+        130 + scaleKm / (111.32 * Math.cos((refScaleLat * Math.PI) / 180)),
+        refScaleLat,
+        t
+      );
       const barPx = Math.max(40, Math.min(180, sx2 - sx1));
       const scaleX = 66;
       const scaleY = 102;
@@ -1053,7 +1314,7 @@ export function MapCanvas({
       ctx.lineTo(scaleX + barPx, scaleY - 3);
       ctx.stroke();
       ctx.textAlign = 'left';
-      ctx.fillText('1,000 KM', scaleX, scaleY - 7);
+      ctx.fillText(`${scaleKm.toLocaleString()} KM`, scaleX, scaleY - 7);
       ctx.restore();
 
       rafId = requestAnimationFrame(render);
@@ -1099,11 +1360,20 @@ export function MapCanvas({
   };
 
   // Hit-testing helpers (generous radii for touch fingers)
-  const findAirportAt = (px: number, py: number, radius = 19): string | null => {
+  const findAirportAt = (
+    px: number,
+    py: number,
+    radius = 19,
+    unlockedOnly = false
+  ): string | null => {
     const t = transformRef.current;
+    const curView = viewModeRef.current;
+    const unlocked = stateRef.current.apacUnlocked;
     let best: string | null = null;
     let bestDist = radius;
     for (const spec of AIRPORTS) {
+      if (curView === 'anz' && spec.isApacGateway) continue;
+      if (unlockedOnly && spec.isApacGateway && !unlocked) continue;
       const [ax, ay] = project(spec.lon, spec.lat, t);
       const d = Math.hypot(px - ax, py - ay);
       if (d < bestDist) {
@@ -1112,6 +1382,20 @@ export function MapCanvas({
       }
     }
     return best;
+  };
+
+  const findEdgeMarkerAt = (px: number, py: number): EdgeMarkerHitBox | null => {
+    for (const hit of edgeHitsRef.current) {
+      if (
+        px >= hit.x - 4 &&
+        px <= hit.x + hit.w + 4 &&
+        py >= hit.y - 4 &&
+        py <= hit.y + hit.h + 4
+      ) {
+        return hit;
+      }
+    }
+    return null;
   };
 
   const findPlaneAt = (px: number, py: number, radius = 14): PlaneHitBox | null => {
@@ -1170,9 +1454,22 @@ export function MapCanvas({
 
     if (activePointersRef.current.size > 2) return;
 
+    // Tapping an APAC edge-of-map directional marker switches to APAC view and inspects the route
+    const edgeHit = findEdgeMarkerAt(x, y);
+    if (edgeHit) {
+      onSwitchViewMode('apac');
+      onSelect({ type: 'route', id: edgeHit.routeId });
+      return;
+    }
+
     const isTouch = e.pointerType === 'touch';
     const airportCode = findAirportAt(x, y, isTouch ? 30 : 20);
     if (airportCode) {
+      const apSpec = AIRPORTS_BY_CODE[airportCode];
+      if (apSpec?.isApacGateway && !stateRef.current.apacUnlocked) {
+        onSelect({ type: 'airport', code: airportCode });
+        return;
+      }
       dragRef.current = {
         mode: 'route',
         originCode: airportCode,
@@ -1249,7 +1546,7 @@ export function MapCanvas({
       if (Math.hypot(x - drag.startX, y - drag.startY) > (isTouch ? 10 : 7)) {
         drag.moved = true;
       }
-      const target = findAirportAt(x, y, isTouch ? 36 : 26);
+      const target = findAirportAt(x, y, isTouch ? 36 : 26, true);
       drag.snapTargetCode = target && target !== drag.originCode ? target : null;
       e.currentTarget.style.cursor = drag.snapTargetCode ? 'crosshair' : 'grabbing';
       return;

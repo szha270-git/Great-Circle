@@ -38,6 +38,7 @@ import {
   startGameWithHub,
   stepOneDay,
   unassignAircraftAction,
+  unlockApacGatewaysAction,
   upgradeHubAction,
 } from './sim/simulation';
 import {
@@ -53,6 +54,7 @@ import type {
   GameMode,
   GameState,
   MaintenancePolicy,
+  MapViewMode,
   OpsResolutionChoice,
   RushBestRecord,
   Selection,
@@ -88,6 +90,7 @@ export default function App() {
   const [logbookTab, setLogbookTab] = useState<LogbookTab>('achievements');
   const [manualOpen, setManualOpen] = useState(false);
   const [showRivals, setShowRivals] = useState(true);
+  const [viewMode, setViewMode] = useState<MapViewMode>('anz');
   const [muted, setMuted] = useState(false);
   const [focusedAircraftId, setFocusedAircraftId] = useState<string | null>(null);
   const [hoveredHubCode, setHoveredHubCode] = useState<string | null>(null);
@@ -453,10 +456,33 @@ export default function App() {
     setFleetDrawerOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
+    setViewMode('anz');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
     setTutorial(createInitialTutorial());
     setRushBaseline(loadRushBestRecord());
     playCabinChime();
   };
+
+  const handleSwitchViewMode = useCallback((mode: MapViewMode) => {
+    setViewMode(mode);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const handleUnlockApac = useCallback(() => {
+    unlockAudio();
+    const next = unlockApacGatewaysAction(stateRef.current);
+    const didUnlock = !stateRef.current.apacUnlocked && next.apacUnlocked;
+    stateRef.current = next;
+    setState(next);
+    if (didUnlock) {
+      playAchievementChime();
+      setViewMode('apac');
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
+  }, []);
 
   const handlePlayAgain = useCallback(() => {
     const cur = stateRef.current;
@@ -474,6 +500,9 @@ export default function App() {
     setFleetDrawerOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
+    setViewMode('anz');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
     setTutorial(createInitialTutorial());
     setRushBaseline(loadRushBestRecord());
     playCabinChime();
@@ -494,6 +523,9 @@ export default function App() {
     setFleetDrawerOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
+    setViewMode('anz');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
     setTutorial(createInitialTutorial());
     setRushBaseline(loadRushBestRecord());
   }, []);
@@ -794,10 +826,12 @@ export default function App() {
         hoveredHubCode={hoveredHubCode}
         focusedAircraftId={focusedAircraftId}
         showRivals={showRivals}
+        viewMode={viewMode}
         zoom={zoom}
         pan={pan}
         onPanChange={setPan}
         onZoomChange={setZoom}
+        onSwitchViewMode={handleSwitchViewMode}
         onSelect={handleSelect}
         onCreateRoute={handleCreateRoute}
       />
@@ -872,6 +906,7 @@ export default function App() {
           onCloseRoute={handleCloseRoute}
           onBuyGateSlots={handleBuyGateSlots}
           onUpgradeHub={handleUpgradeHub}
+          onUnlockApac={handleUnlockApac}
           onOpenMarket={() => setFleetDrawerOpen(true)}
         />
       ) : null}
@@ -938,6 +973,18 @@ export default function App() {
       {state.started ? (
         <>
           <div className="map-controls-stack">
+            {state.apacEligible && !state.apacUnlocked ? (
+              <button
+                id="unlock-apac-btn"
+                type="button"
+                className="apac-unlock-pill"
+                onClick={handleUnlockApac}
+              >
+                <span className="apac-unlock-dot" aria-hidden="true" />
+                <span>Milestone Ready · Unlock APAC Gateways (NAN, DPS, SIN, TPE, HKG, HND)</span>
+              </button>
+            ) : null}
+
             <div className="map-controls">
               <button
                 id="toggle-fleet-btn"
@@ -953,6 +1000,41 @@ export default function App() {
                   <span className="idle-pip">{idleCount} IDLE</span>
                 ) : null}
               </button>
+
+              <div
+                className="view-toggle-group"
+                data-testid="map-view-toggle"
+                role="group"
+                aria-label="Map region view"
+              >
+                <button
+                  id="view-anz-btn"
+                  type="button"
+                  aria-pressed={viewMode === 'anz'}
+                  className={`view-toggle-btn mono ${viewMode === 'anz' ? 'active' : ''}`}
+                  onClick={() => handleSwitchViewMode('anz')}
+                  title="Australia & New Zealand map view"
+                >
+                  ANZ
+                </button>
+                <button
+                  id="view-apac-btn"
+                  type="button"
+                  aria-pressed={viewMode === 'apac'}
+                  className={`view-toggle-btn mono ${viewMode === 'apac' ? 'active' : ''}`}
+                  onClick={() => handleSwitchViewMode('apac')}
+                  title={
+                    state.apacUnlocked
+                      ? 'Asia-Pacific international map view'
+                      : 'Preview Asia-Pacific gateways'
+                  }
+                >
+                  APAC
+                  {state.apacEligible && !state.apacUnlocked ? (
+                    <span className="view-ready-dot" aria-hidden="true" />
+                  ) : null}
+                </button>
+              </div>
 
               <button
                 id="toggle-rivals-btn"
@@ -983,14 +1065,14 @@ export default function App() {
                   id="zoom-reset-btn"
                   type="button"
                   className="zoom-btn"
-                  style={{ width: 42, fontSize: 10 }}
+                  style={{ width: 34, fontSize: 10 }}
                   onClick={() => {
                     setZoom(1);
                     setPan({ x: 0, y: 0 });
                   }}
-                  title="Reset ANZ framing"
+                  title={`Reset ${viewMode.toUpperCase()} zoom`}
                 >
-                  ANZ
+                  1×
                 </button>
                 <button
                   id="zoom-in-btn"

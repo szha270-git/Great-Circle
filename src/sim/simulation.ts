@@ -2,6 +2,7 @@ import {
   AIRCRAFT_BY_CODE,
   AIRPORTS,
   AIRPORTS_BY_CODE,
+  APAC_GATEWAY_CODES,
   BELLY_CARGO_TONNES,
   FUEL_PRICE_CONFIG,
   GAME_MODE_CONFIG,
@@ -20,6 +21,7 @@ import type {
   AircraftSpec,
   AirportRuntime,
   AirportSpec,
+  CountryCode,
   FuelPriceTier,
   GameMode,
   GameOverInfo,
@@ -60,6 +62,8 @@ export function routeKey(a: string, b: string): string {
 /**
  * Total daily operating hours consumed by 1 daily return flight (2 legs + 2 turnarounds),
  * respecting the route's service-tier turnaround buffer.
+ * Dedicated ultra-long-haul sectors (>4,500 km, e.g. SYD–SIN on A321XLR or AKL–HND on B787-9)
+ * cap a single daily overnight rotation to the aircraft's full daily operating window (100% util).
  */
 export function getRoundTripHours(
   spec: AircraftSpec,
@@ -73,7 +77,12 @@ export function getRoundTripHours(
   );
   const roundTripBlockHours = (2 * distanceKm) / spec.cruiseSpeedKmh;
   const roundTripTurnaroundHours = 2 * effectiveTurnaround;
-  return Math.round((roundTripBlockHours + roundTripTurnaroundHours) * 100) / 100;
+  const raw = Math.round((roundTripBlockHours + roundTripTurnaroundHours) * 100) / 100;
+  const maxHours = getAircraftDailyHoursLimit(spec);
+  if (distanceKm > 4500 && raw > maxHours && distanceKm <= spec.maxRangeKm) {
+    return maxHours;
+  }
+  return raw;
 }
 
 export function getAircraftDailyRoundTrips(
@@ -740,51 +749,163 @@ export function computeRenderedAircraftSnapshots(
   return snapshots;
 }
 
+export interface RouteSeasonProfile {
+  demandMultiplier: number;
+  yieldMultiplier: number;
+  label?: string;
+}
+
+const WINTER_SUN_CODES = new Set(['CNS', 'DRW', 'NAN', 'DPS']);
+const JAN_BUSINESS_TRUNK_KEYS = new Set([
+  routeKey('SYD', 'MEL'),
+  routeKey('SYD', 'CBR'),
+]);
+
+export function getRouteSeasonProfile(
+  a: AirportSpec,
+  b: AirportSpec,
+  month: number
+): RouteSeasonProfile {
+  const key = routeKey(a.code, b.code);
+
+  // Southern Winter (Jun-Aug): Ski surge in ZQN & CHC, warm escapes to CNS/DRW/OOL/NAN/DPS
+  if (month >= 6 && month <= 8) {
+    if (a.code === 'ZQN' || b.code === 'ZQN') {
+      return {
+        demandMultiplier: 1.42,
+        yieldMultiplier: 1.16,
+        label: 'Winter ski peak +42%',
+      };
+    }
+    if (a.code === 'CHC' || b.code === 'CHC') {
+      return {
+        demandMultiplier: 1.36,
+        yieldMultiplier: 1.1,
+        label: 'Winter ski surge +36%',
+      };
+    }
+    if (WINTER_SUN_CODES.has(a.code) || WINTER_SUN_CODES.has(b.code)) {
+      return {
+        demandMultiplier: 1.38,
+        yieldMultiplier: 1.12,
+        label: 'Winter sun escape +38%',
+      };
+    }
+    if (a.code === 'OOL' || b.code === 'OOL') {
+      return {
+        demandMultiplier: 1.24,
+        yieldMultiplier: 1.08,
+        label: 'Winter coastal escape +24%',
+      };
+    }
+  }
+
+  // September tropical dry-season shoulder
+  if (month === 9) {
+    if (WINTER_SUN_CODES.has(a.code) || WINTER_SUN_CODES.has(b.code)) {
+      return {
+        demandMultiplier: 1.24,
+        yieldMultiplier: 1.06,
+        label: 'Dry-season peak +24%',
+      };
+    }
+  }
+
+  // Southern Summer (Dec-Feb): coastal/Tasman/APAC holiday peak + mild Jan lull on pure business trunks
+  if (month === 12 || month === 1 || month === 2) {
+    if (month === 1 && JAN_BUSINESS_TRUNK_KEYS.has(key)) {
+      return {
+        demandMultiplier: 0.9,
+        yieldMultiplier: 0.94,
+        label: 'Jan business lull -10%',
+      };
+    }
+    if (a.country !== b.country) {
+      const isPeakMonth = month === 12 || month === 1;
+      return {
+        demandMultiplier: isPeakMonth ? 1.35 : 1.22,
+        yieldMultiplier: isPeakMonth ? 1.12 : 1.06,
+        label: isPeakMonth
+          ? 'Summer holiday peak +35%'
+          : 'Summer holiday lift +22%',
+      };
+    }
+    if (a.leisureIndex >= 8 || b.leisureIndex >= 8) {
+      const isPeakMonth = month === 12 || month === 1;
+      return {
+        demandMultiplier: isPeakMonth ? 1.26 : 1.16,
+        yieldMultiplier: isPeakMonth ? 1.08 : 1.04,
+        label: isPeakMonth
+          ? 'Summer coastal peak +26%'
+          : 'Summer coastal lift +16%',
+      };
+    }
+    return {
+      demandMultiplier: 1.1,
+      yieldMultiplier: 1.04,
+      label: 'Summer travel lift +10%',
+    };
+  }
+
+  return {
+    demandMultiplier: 1.0,
+    yieldMultiplier: 1.0,
+  };
+}
+
 export function getRouteSeasonMultiplier(
   a: AirportSpec,
   b: AirportSpec,
   month: number
 ): number {
-  let mult = 1.0;
+  return getRouteSeasonProfile(a, b, month).demandMultiplier;
+}
 
-  // Winter ski surge in Queenstown & South Island (Jun-Aug)
+export function getAirportSeasonSummary(
+  spec: AirportSpec,
+  month: number
+): { label: string; tone: 'amber' | 'teal' | 'neutral' } | null {
   if (month >= 6 && month <= 8) {
-    if (a.code === 'ZQN' || b.code === 'ZQN') {
-      mult *= 1.65;
-    } else if (a.code === 'CHC' || b.code === 'CHC') {
-      mult *= 1.18;
+    if (spec.code === 'ZQN') {
+      return { label: 'Winter ski peak +42%', tone: 'amber' };
+    }
+    if (spec.code === 'CHC') {
+      return { label: 'Winter ski surge +36%', tone: 'amber' };
+    }
+    if (WINTER_SUN_CODES.has(spec.code)) {
+      return { label: 'Winter sun escape +38%', tone: 'amber' };
+    }
+    if (spec.code === 'OOL') {
+      return { label: 'Winter coastal escape +24%', tone: 'amber' };
     }
   }
-
-  // Mid-year tropical dry-season surge in Cairns & Darwin (Jun-Sep)
-  if (month >= 6 && month <= 9) {
-    if (
-      a.code === 'CNS' ||
-      b.code === 'CNS' ||
-      a.code === 'DRW' ||
-      b.code === 'DRW'
-    ) {
-      mult *= month === 9 ? 1.35 : 1.55;
-    } else if (a.code === 'OOL' || b.code === 'OOL') {
-      mult *= 1.16;
-    }
+  if (month === 9 && WINTER_SUN_CODES.has(spec.code)) {
+    return { label: 'Dry-season peak +24%', tone: 'amber' };
   }
-
-  // December / January trans-Tasman & summer holiday peak
-  if (month === 12 || month === 1) {
-    if (a.country !== b.country) {
-      mult *= 1.45;
+  if (month === 12 || month === 1 || month === 2) {
+    if (month === 1 && (spec.code === 'CBR' || spec.code === 'MEL')) {
+      return { label: 'Jan business lull -10% (trunks)', tone: 'neutral' };
     }
-    if (a.leisureIndex >= 8 || b.leisureIndex >= 8) {
-      mult *= 1.2;
+    if (spec.isApacGateway) {
+      return {
+        label: month === 2 ? 'Summer APAC lift +22%' : 'Summer APAC peak +35%',
+        tone: 'amber',
+      };
     }
+    if (spec.leisureIndex >= 8) {
+      return {
+        label:
+          month === 2 ? 'Summer coastal lift +16%' : 'Summer coastal peak +26%',
+        tone: 'amber',
+      };
+    }
+    return { label: 'Summer travel lift +10%', tone: 'teal' };
   }
-
-  return mult;
+  return null;
 }
 
 /**
- * Lightweight gravity model for daily two-way O&D demand between two ANZ cities.
+ * Lightweight gravity model for daily two-way O&D demand between ANZ & APAC cities.
  */
 export function calculateDirectODDemand(
   a: AirportSpec,
@@ -797,6 +918,8 @@ export function calculateDirectODDemand(
   demand: number;
   distanceKm: number;
   seasonMultiplier: number;
+  seasonYieldMultiplier: number;
+  seasonLabel?: string;
   hasDrivingPenalty: boolean;
 } {
   const distanceKm = greatCircleDistanceKm(a.lat, a.lon, b.lat, b.lon);
@@ -821,9 +944,10 @@ export function calculateDirectODDemand(
     0.036 * (bizSynergy + leiSynergy) +
     0.024 * Math.max(a.leisureIndex, b.leisureIndex);
 
-  const transTasman = a.country !== b.country ? 1.12 : 1.0;
+  const hasApac = Boolean(a.isApacGateway || b.isApacGateway);
+  const intlFactor = hasApac ? 1.24 : a.country !== b.country ? 1.12 : 1.0;
 
-  const seasonMultiplier = getRouteSeasonMultiplier(a, b, month);
+  const season = getRouteSeasonProfile(a, b, month);
   const repFactor = 0.72 + 0.36 * (reputation / 100);
 
   const raw =
@@ -832,19 +956,21 @@ export function calculateDirectODDemand(
     distDecay *
     drivingFactor *
     affinity *
-    transTasman *
-    seasonMultiplier *
+    intlFactor *
+    season.demandMultiplier *
     repFactor;
 
   return {
     demand: Math.max(14, Math.round(raw)),
     distanceKm,
-    seasonMultiplier,
+    seasonMultiplier: season.demandMultiplier,
+    seasonYieldMultiplier: season.yieldMultiplier,
+    seasonLabel: season.label,
     hasDrivingPenalty,
   };
 }
 
-function makeRegistration(country: 'AU' | 'NZ', seq: number, specCode: string): string {
+function makeRegistration(country: CountryCode, seq: number, specCode: string): string {
   const prefix = country === 'NZ' ? 'ZK' : 'VH';
   const letter = specCode[0] ?? 'A';
   const suffix = String(seq).padStart(2, '0');
@@ -919,13 +1045,16 @@ export function generateUsedMarket(seedDay = 0): UsedAircraftListing[] {
   });
 }
 
-const RIVAL_CORRIDORS: {
+interface RivalCorridorCandidate {
   from: string;
   to: string;
   tier: ServiceTier;
   freq: number;
   strength: number;
-}[] = [
+  isApac?: boolean;
+}
+
+const RIVAL_CORRIDORS: RivalCorridorCandidate[] = [
   { from: 'MEL', to: 'SYD', tier: 'full-service', freq: 4, strength: 1.15 },
   { from: 'BNE', to: 'SYD', tier: 'low-cost', freq: 3, strength: 1.0 },
   { from: 'AKL', to: 'SYD', tier: 'full-service', freq: 2, strength: 1.05 },
@@ -935,7 +1064,17 @@ const RIVAL_CORRIDORS: {
   { from: 'PER', to: 'SYD', tier: 'full-service', freq: 2, strength: 1.05 },
   { from: 'ADL', to: 'MEL', tier: 'low-cost', freq: 2, strength: 0.9 },
   { from: 'AKL', to: 'ZQN', tier: 'low-cost', freq: 2, strength: 0.92 },
+  { from: 'SYD', to: 'ZQN', tier: 'low-cost', freq: 2, strength: 0.94 },
   { from: 'BNE', to: 'CNS', tier: 'extra-low-cost', freq: 2, strength: 0.85 },
+  { from: 'SYD', to: 'CNS', tier: 'low-cost', freq: 2, strength: 0.9 },
+  // Regional Asia-Pacific corridors unlocked once APAC gateways open
+  { from: 'SYD', to: 'SIN', tier: 'full-service', freq: 1, strength: 1.08, isApac: true },
+  { from: 'MEL', to: 'DPS', tier: 'low-cost', freq: 2, strength: 0.95, isApac: true },
+  { from: 'AKL', to: 'NAN', tier: 'low-cost', freq: 2, strength: 0.94, isApac: true },
+  { from: 'SYD', to: 'HKG', tier: 'full-service', freq: 1, strength: 1.05, isApac: true },
+  { from: 'BNE', to: 'DPS', tier: 'extra-low-cost', freq: 1, strength: 0.9, isApac: true },
+  { from: 'SYD', to: 'HND', tier: 'full-service', freq: 1, strength: 1.1, isApac: true },
+  { from: 'AKL', to: 'SIN', tier: 'full-service', freq: 1, strength: 1.02, isApac: true },
 ];
 
 export function createInitialRivals(): RivalAirline[] {
@@ -979,11 +1118,14 @@ export function createInitialRivals(): RivalAirline[] {
 
 export function createPreStartState(gameMode: GameMode = 'executive'): GameState {
   const modeCfg = GAME_MODE_CONFIG[gameMode];
+  const sandbox = gameMode === 'sandbox';
   return {
     started: false,
     gameMode,
     startingHubCode: 'SYD',
     airlineName: 'Southern Cross',
+    apacUnlocked: sandbox,
+    apacEligible: sandbox,
     year: 2026,
     month: 1,
     day: 1,
@@ -1005,6 +1147,7 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     totalPassengersCarried: 0,
     cumulativeCargoRevenue: 0,
     weatherEventsResolvedHighRep: 0,
+    winterHighLoadDays: 0,
     maxActiveRoutes: 0,
     peakFleetSize: 0,
     maintenancePolicy: 'standard',
@@ -1036,6 +1179,7 @@ export function startGameWithHub(
   const country = hubSpec.country;
   const cleanName = airlineName.trim() || 'Southern Cross';
   const modeCfg = GAME_MODE_CONFIG[gameMode];
+  const sandbox = gameMode === 'sandbox';
 
   const e190Spec = AIRCRAFT_BY_CODE['E190-E2'];
   const secondStarterCode =
@@ -1083,6 +1227,8 @@ export function startGameWithHub(
     gameMode,
     startingHubCode: hubSpec.code,
     airlineName: cleanName,
+    apacUnlocked: sandbox,
+    apacEligible: sandbox,
     year: 2026,
     month: 1,
     day: 1,
@@ -1090,8 +1236,7 @@ export function startGameWithHub(
     dayProgress: 0,
     speed: 1,
     resumeSpeed: 1,
-    cash:
-      gameMode === 'sandbox' ? SANDBOX_STARTING_CASH : modeCfg.startingCash,
+    cash: sandbox ? SANDBOX_STARTING_CASH : modeCfg.startingCash,
     insolvencyDays: 0,
     dailyRevenue: 0,
     dailyCargoRevenue: 0,
@@ -1105,6 +1250,7 @@ export function startGameWithHub(
     totalPassengersCarried: 0,
     cumulativeCargoRevenue: 0,
     weatherEventsResolvedHighRep: 0,
+    winterHighLoadDays: 0,
     maxActiveRoutes: 0,
     peakFleetSize: starterFleet.length,
     maintenancePolicy: 'standard',
@@ -1126,7 +1272,9 @@ export function startGameWithHub(
     notices: [
       {
         id: 1,
-        message: `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}) in ${modeCfg.label} mode. Drag from ${hubSpec.code} to any city to launch your first route.`,
+        message: sandbox
+          ? `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}) in Sandbox mode with Asia-Pacific gateways unlocked! Toggle APAC on the map to fly long-haul.`
+          : `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}) in ${modeCfg.label} mode. Drag from ${hubSpec.code} to any city to launch your first route.`,
         tone: 'info',
         createdAt: Date.now(),
       },
@@ -1274,6 +1422,22 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     }
   }
 
+  // Count active domestic/regional feeder spokes at each ANZ player hub
+  const domesticFeedersByHub = new Map<string, number>();
+  for (const r of nextRoutes) {
+    if (r.activeAircraftCount <= 0) continue;
+    const sA = AIRPORTS_BY_CODE[r.from];
+    const sB = AIRPORTS_BY_CODE[r.to];
+    if (!sA || !sB || sA.isApacGateway || sB.isApacGateway) continue;
+    if (sA.country !== sB.country) continue;
+    if (airports[r.from]?.isHub) {
+      domesticFeedersByHub.set(r.from, (domesticFeedersByHub.get(r.from) ?? 0) + 1);
+    }
+    if (airports[r.to]?.isHub) {
+      domesticFeedersByHub.set(r.to, (domesticFeedersByHub.get(r.to) ?? 0) + 1);
+    }
+  }
+
   let dailyRevenue = 0;
   let dailyCargoRevenue = 0;
   let dailyCost = 0;
@@ -1305,7 +1469,30 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         tierCfg.leisureBonusPerIdx * avgLei
     );
 
-    // Rival airline competition on overlapping corridors
+    // Hub-and-spoke domestic feed bonus for international routes departing an ANZ hub
+    let hubFeedSpokes = 0;
+    let hubFeedBonusPct = 0;
+    if (specA.country !== specB.country) {
+      const spokesA =
+        apA.isHub && !specA.isApacGateway
+          ? domesticFeedersByHub.get(r.from) ?? 0
+          : 0;
+      const spokesB =
+        apB.isHub && !specB.isApacGateway
+          ? domesticFeedersByHub.get(r.to) ?? 0
+          : 0;
+      hubFeedSpokes = Math.max(spokesA, spokesB);
+      if (hubFeedSpokes >= 4) {
+        hubFeedBonusPct = 20;
+      } else if (hubFeedSpokes === 3) {
+        hubFeedBonusPct = 14;
+      } else if (hubFeedSpokes === 2) {
+        hubFeedBonusPct = 8;
+      }
+    }
+    const hubFeedMult = 1 + hubFeedBonusPct / 100;
+
+    // Rival airline competition on overlapping corridors (rivals surge +1 freq during seasonal peaks)
     const overlappingRivals: {
       rival: RivalAirline;
       freq: number;
@@ -1322,14 +1509,16 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
           : rr.serviceTier === 'low-cost'
           ? 1.0
           : 0.94;
+      const seasonalFreqBoost = od.seasonMultiplier >= 1.2 ? 1 : 0;
+      const effFreq = rr.dailyFrequency + seasonalFreqBoost;
       const rScore =
-        (0.55 + rr.dailyFrequency * 0.35) *
+        (0.55 + effFreq * 0.35) *
         (rival.reputation / 80) *
         rTierBonus *
         rr.strength;
       overlappingRivals.push({
         rival,
-        freq: rr.dailyFrequency,
+        freq: effFreq,
         tier: rr.serviceTier,
         score: rScore,
       });
@@ -1378,13 +1567,22 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         : 1.0;
 
     r.directDemand = Math.round(
-      od.demand * tierDemandMult * competitionPieBoost * playerShare * rushDemandMult
+      od.demand *
+        tierDemandMult *
+        competitionPieBoost *
+        playerShare *
+        rushDemandMult *
+        hubFeedMult
     );
     r.connectingDemand = Math.round(
       r.connectingDemand * tierDemandMult * rushDemandMult
     );
     r.totalDemand = r.directDemand + r.connectingDemand;
     r.seasonMultiplier = od.seasonMultiplier;
+    r.seasonYieldMultiplier = od.seasonYieldMultiplier;
+    r.seasonLabel = od.seasonLabel;
+    r.hubFeedSpokes = hubFeedSpokes;
+    r.hubFeedBonusPct = hubFeedBonusPct;
     r.hasDrivingPenalty = od.hasDrivingPenalty;
 
     // BITRE corridor risk & service-tier turnaround knock-on indicator
@@ -1427,17 +1625,25 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     r.unservedPassengers = Math.max(0, r.totalDemand - r.passengersCarried);
     r.loadFactor = r.dailySeats > 0 ? r.passengersCarried / r.dailySeats : 0;
 
-    // Ticket yield + ancillary + passive belly cargo revenue minus pax service cost
+    // Ticket yield (with seasonal yield cycle) + ancillary + passive belly cargo (with hub feed & APAC cargo boost)
     const baseFare =
       42 + r.distanceKm * 0.098 * (r.distanceKm > 1600 ? 0.92 : 1.0);
     const repYield = 0.85 + 0.2 * (state.reputation / 100);
-    const ticketPrice = baseFare * tierCfg.baseFareMult * repYield;
+    const ticketPrice =
+      baseFare * tierCfg.baseFareMult * repYield * od.seasonYieldMultiplier;
 
     const ticketRevenue = r.passengersCarried * ticketPrice;
     const ancillaryRevenue = r.passengersCarried * tierCfg.ancillaryPerPax;
     const cargoBizFactor = 0.72 + (avgBiz / 10) * 0.58;
+    const maxCargoIdx = Math.max(specA.cargoIndex ?? 5, specB.cargoIndex ?? 5);
+    const cargoGatewayMult =
+      maxCargoIdx > 5 ? 1 + (maxCargoIdx - 5) * 0.08 : 1.0;
     const cargoYieldPerTonne =
-      (165 + r.distanceKm * 0.21) * cargoBizFactor * r.throttleFactor;
+      (165 + r.distanceKm * 0.21) *
+      cargoBizFactor *
+      cargoGatewayMult *
+      hubFeedMult *
+      r.throttleFactor;
     const cargoRevenue = routeCargoTonnesDaily * cargoYieldPerTonne;
     const paxServiceCost = r.passengersCarried * tierCfg.serviceCostPerPax;
 
@@ -1479,8 +1685,23 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   const dailyNetProfit =
     dailyRevenue - dailyCost - dailyDelayPenalty - dailyLeaseEquivalent;
 
+  const activeRouteCount = nextRoutes.filter((r) => r.activeAircraftCount > 0).length;
+  const activeAnzRouteCount = nextRoutes.filter((r) => {
+    if (r.activeAircraftCount <= 0) return false;
+    return !APAC_GATEWAY_CODES.has(r.from) && !APAC_GATEWAY_CODES.has(r.to);
+  }).length;
+  const hasLongRangePlane = state.fleet.some(
+    (ac) => ac.specCode === 'A321XLR' || ac.specCode === 'B787-9'
+  );
+  const apacEligible =
+    state.apacUnlocked ||
+    state.gameMode === 'sandbox' ||
+    activeAnzRouteCount >= 4 ||
+    hasLongRangePlane;
+
   return {
     ...state,
+    apacEligible,
     airports,
     routes: nextRoutes,
     dailyRevenue,
@@ -1491,10 +1712,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     monthlyLeaseTotal,
     dailyPassengers,
     dailyConnectingPassengers: totalConnectingPax,
-    maxActiveRoutes: Math.max(
-      state.maxActiveRoutes,
-      nextRoutes.filter((r) => r.activeAircraftCount > 0).length
-    ),
+    maxActiveRoutes: Math.max(state.maxActiveRoutes, activeRouteCount),
     peakFleetSize: Math.max(state.peakFleetSize, state.fleet.length),
   };
 }
@@ -2222,19 +2440,19 @@ export function stepOneDay(prevState: GameState): GameState {
     if (nextMonth === 6) {
       notices = pushNotice(
         notices,
-        'Jun–Aug peak: Queenstown ski (+65%), Cairns/Darwin dry season (+55%), AKL winter fog risk.',
+        'Southern Winter (Jun–Aug): ZQN/CHC ski surge (+36–42%) & warm escapes to CNS/DRW/OOL/NAN/DPS (+24–38%).',
         'info'
       );
     } else if (nextMonth === 12) {
       notices = pushNotice(
         notices,
-        'Summer surge: Trans-Tasman demand +45% across Dec–Jan; watch QLD/CNS thunderstorm cells.',
+        'Southern Summer (Dec–Feb): Peak coastal, Tasman & APAC holiday demand (+26–35%).',
         'info'
       );
     } else if (nextMonth === 1 && nextYear > 2026) {
       notices = pushNotice(
         notices,
-        `Happy ${nextYear}! ANZ city populations have compounded another full year.`,
+        `Happy ${nextYear}! Populations compounded another year — watch the mild Jan business lull on SYD–MEL & SYD–CBR.`,
         'good'
       );
     }
@@ -2253,6 +2471,18 @@ export function stepOneDay(prevState: GameState): GameState {
   const nextTotalDays = state.totalDays + 1;
   const nextTotalPassengers = state.totalPassengersCarried + state.dailyPassengers;
   const nextPeakFleet = Math.max(state.peakFleetSize, nextFleet.length);
+
+  // Track winter high-load-factor days (Jun–Aug with ≥85% network load factor)
+  const totalDailySeats = state.routes.reduce((sum, r) => sum + r.dailySeats, 0);
+  const networkLoadFactor =
+    totalDailySeats > 0 ? state.dailyPassengers / totalDailySeats : 0;
+  const nextWinterHighLoadDays =
+    state.month >= 6 &&
+    state.month <= 8 &&
+    totalDailySeats > 0 &&
+    networkLoadFactor >= 0.85
+      ? state.winterHighLoadDays + 1
+      : state.winterHighLoadDays;
 
   // Executive mode tracks consecutive days below -$250K for insolvency
   let nextInsolvencyDays = 0;
@@ -2294,29 +2524,63 @@ export function stepOneDay(prevState: GameState): GameState {
       ? generateUsedMarket(nextTotalDays)
       : state.usedMarket;
 
-  // Rival AI expansion: every 45 days normally, accelerated to every 25 days in Executive mode when backlogs are unmanaged
+  // Rival AI expansion: reacts to seasonal peaks, high-yield trunks, unmanaged congestion, and unlocked APAC gateways
   let nextRivals = state.rivals;
   const rivalInterval =
     state.gameMode === 'executive' && congestedCodes.length > 0 ? 25 : 45;
+  const maxRivalRoutes = state.apacUnlocked ? 8 : 5;
   if (nextTotalDays > 0 && nextTotalDays % rivalInterval === 0) {
     const rivalIdx = Math.floor((nextTotalDays / rivalInterval) % state.rivals.length);
     const targetRival = state.rivals[rivalIdx];
-    if (targetRival && targetRival.routes.length < 5) {
+    if (targetRival && targetRival.routes.length < maxRivalRoutes) {
       const taken = new Set(targetRival.routes.map((r) => r.routeId));
       const congestedSet = new Set(congestedCodes);
-      // In Executive mode, rivals target corridors touching congested player airports first
-      const candidate =
-        (state.gameMode === 'executive' && congestedSet.size > 0
-          ? RIVAL_CORRIDORS.find(
-              (c) =>
-                !taken.has(routeKey(c.from, c.to)) &&
-                (congestedSet.has(c.from) || congestedSet.has(c.to))
-            )
-          : undefined) ??
-        RIVAL_CORRIDORS.find((c) => !taken.has(routeKey(c.from, c.to)));
+      const profitablePlayerIds = new Set(
+        state.routes
+          .filter((r) => r.dailyProfit > 15_000)
+          .map((r) => r.id)
+      );
 
-      if (candidate) {
-        const rid = routeKey(candidate.from, candidate.to);
+      const eligibleCorridors = RIVAL_CORRIDORS.filter((c) => {
+        if (taken.has(routeKey(c.from, c.to))) return false;
+        if (c.isApac && !state.apacUnlocked) return false;
+        return true;
+      });
+
+      let bestCandidate: RivalCorridorCandidate | undefined;
+      let bestScore = -Infinity;
+      for (const c of eligibleCorridors) {
+        const specA = AIRPORTS_BY_CODE[c.from];
+        const specB = AIRPORTS_BY_CODE[c.to];
+        if (!specA || !specB) continue;
+        const rid = routeKey(c.from, c.to);
+        const season = getRouteSeasonProfile(specA, specB, nextMonth);
+        const avgBiz = (specA.businessIndex + specB.businessIndex) / 2;
+
+        let score = c.strength * 10;
+        // Strongly favour active seasonal peaks (e.g. winter ski / sun escapes, summer Tasman/APAC)
+        if (season.demandMultiplier >= 1.2) score += 14 * (season.demandMultiplier - 1);
+        // Target high-yield business trunks & player's most profitable routes
+        if (avgBiz >= 8.5) score += 4.5;
+        if (profitablePlayerIds.has(rid)) score += 6.0;
+        // In Executive mode, aggressively enter corridors touching congested player hubs
+        if (
+          state.gameMode === 'executive' &&
+          (congestedSet.has(c.from) || congestedSet.has(c.to))
+        ) {
+          score += 9.5;
+        }
+        // Once APAC unlocks, encourage regional international competition
+        if (c.isApac && state.apacUnlocked) score += 5.5;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestCandidate = c;
+        }
+      }
+
+      if (bestCandidate) {
+        const rid = routeKey(bestCandidate.from, bestCandidate.to);
         nextRivals = state.rivals.map((rv, i) =>
           i === rivalIdx
             ? {
@@ -2325,11 +2589,11 @@ export function stepOneDay(prevState: GameState): GameState {
                   ...rv.routes,
                   {
                     routeId: rid,
-                    from: candidate.from,
-                    to: candidate.to,
-                    serviceTier: candidate.tier,
-                    dailyFrequency: candidate.freq,
-                    strength: candidate.strength,
+                    from: bestCandidate!.from,
+                    to: bestCandidate!.to,
+                    serviceTier: bestCandidate!.tier,
+                    dailyFrequency: bestCandidate!.freq,
+                    strength: bestCandidate!.strength,
                   },
                 ],
               }
@@ -2337,7 +2601,9 @@ export function stepOneDay(prevState: GameState): GameState {
         );
         notices = pushNotice(
           notices,
-          `${targetRival.name} (${targetRival.code}) launched flights on ${candidate.from} ⇄ ${candidate.to}.`,
+          `${targetRival.name} (${targetRival.code}) launched ${
+            bestCandidate.isApac ? 'Asia-Pacific ' : ''
+          }flights on ${bestCandidate.from} ⇄ ${bestCandidate.to}.`,
           'info'
         );
       }
@@ -2402,6 +2668,7 @@ export function stepOneDay(prevState: GameState): GameState {
     reputation: nextReputation,
     totalPassengersCarried: nextTotalPassengers,
     cumulativeCargoRevenue: state.cumulativeCargoRevenue + state.dailyCargoRevenue,
+    winterHighLoadDays: nextWinterHighLoadDays,
     peakFleetSize: nextPeakFleet,
     fuelPriceTier: nextFuelTier,
     fuelPriceMult: nextFuelMult,
@@ -2460,6 +2727,30 @@ export function stepOneDay(prevState: GameState): GameState {
   return updated;
 }
 
+export function unlockApacGatewaysAction(state: GameState): GameState {
+  if (state.apacUnlocked) return state;
+  if (!state.apacEligible && state.gameMode !== 'sandbox') {
+    return {
+      ...state,
+      notices: pushNotice(
+        state.notices,
+        'Acquire an A321XLR / B787-9 or reach 4 active ANZ routes to unlock Asia-Pacific gateways.',
+        'warn'
+      ),
+    };
+  }
+  return recalculateNetworkMetrics({
+    ...state,
+    apacUnlocked: true,
+    apacEligible: true,
+    notices: pushNotice(
+      state.notices,
+      'Asia-Pacific gateways unlocked! NAN, DPS, SIN, TPE, HKG & HND are now open — switch to APAC map view to launch long-haul flights.',
+      'good'
+    ),
+  });
+}
+
 export function openRouteAction(
   state: GameState,
   fromCode: string,
@@ -2477,6 +2768,26 @@ export function openRouteAction(
   const specA = AIRPORTS_BY_CODE[fromCode];
   const specB = AIRPORTS_BY_CODE[toCode];
   if (!specA || !specB) return { state, routeId: null, error: 'Unknown airport' };
+
+  if (
+    (specA.isApacGateway || specB.isApacGateway) &&
+    !state.apacUnlocked
+  ) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          state.apacEligible
+            ? 'Tap "Unlock APAC Gateways" to open international flights to NAN, DPS, SIN, TPE, HKG & HND.'
+            : 'Asia-Pacific gateways locked — own an A321XLR/B787-9 or reach 4 active ANZ routes to unlock.',
+          'warn'
+        ),
+      },
+      routeId: null,
+      error: 'Asia-Pacific gateways locked',
+    };
+  }
 
   const distanceKm = greatCircleDistanceKm(specA.lat, specA.lon, specB.lat, specB.lon);
 
@@ -2561,6 +2872,9 @@ export function openRouteAction(
     dailyProfit: 0,
     throttleFactor: 1,
     seasonMultiplier: 1,
+    seasonYieldMultiplier: 1,
+    hubFeedSpokes: 0,
+    hubFeedBonusPct: 0,
     hasDrivingPenalty: distanceKm < 300,
     cancelRiskPct: 1.9,
     knockOnRiskLevel: 'Moderate',

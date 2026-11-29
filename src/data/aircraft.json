@@ -52,7 +52,7 @@
     "name": "Long-Range Narrowbody",
     "category": "long-narrowbody",
     "seats": 220,
-    "maxRangeKm": 7400,
+    "maxRangeKm": 8700,
     "cruiseSpeedKmh": 850,
     "minRunwayM": 2250,
     "purchaseCost": 16500000,
@@ -61,15 +61,15 @@
     "landingFee": 440,
     "turnaroundHours": 0.95,
     "silhouetteScale": 1.16,
-    "description": "Extended-range narrowbody unlocking Perth–Auckland nonstops and dense trunk sectors."
+    "description": "8,700 km extended-range narrowbody reaching Singapore, Bali, and Hong Kong from Australian hubs."
   },
   {
     "code": "B787-9",
     "name": "Twin-Aisle Widebody",
     "category": "widebody",
     "seats": 296,
-    "maxRangeKm": 11500,
-    "cruiseSpeedKmh": 900,
+    "maxRangeKm": 14140,
+    "cruiseSpeedKmh": 913,
     "minRunwayM": 2800,
     "purchaseCost": 24000000,
     "monthlyLeaseCost": 790000,
@@ -77,6 +77,6 @@
     "landingFee": 620,
     "turnaroundHours": 1.25,
     "silhouetteScale": 1.32,
-    "description": "Slot-saving widebody flagship for congested trunk corridors and trans-continental demand."
+    "description": "Ultra-long-haul widebody flagship built for Tokyo Haneda, Taipei, Hong Kong, and high-cargo Asia-Pacific trunks."
   }
 ]

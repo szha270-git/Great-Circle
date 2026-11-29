@@ -1,9 +1,9 @@
-import { AIRPORTS_BY_CODE } from './catalog';
+import { AIRPORTS_BY_CODE, APAC_GATEWAY_CODES } from './catalog';
 import {
   getAircraftUtilisation,
   isRouteScheduleConnected,
 } from './simulation';
-import type { GameState } from '../types/game';
+import type { CountryCode, GameState } from '../types/game';
 
 export const LOGBOOK_STORAGE_KEY = 'great_circle_logbook_v1';
 
@@ -54,7 +54,7 @@ export interface CityStampSpec {
   id: string;
   code: string;
   city: string;
-  country: 'AU' | 'NZ';
+  country: CountryCode;
   motif: string;
   caption: string;
 }
@@ -123,6 +123,54 @@ export const CITY_STAMPS: CityStampSpec[] = [
     country: 'NZ',
     motif: 'Canterbury Plains Spire',
     caption: 'Cathedral spire compass framed by Southern Alps.',
+  },
+  {
+    id: 'stamp-sin',
+    code: 'SIN',
+    city: 'Singapore',
+    country: 'SG',
+    motif: 'Marina Bay Skyline',
+    caption: 'Changi crossroads & Marina Bay triple-tower SkyPark.',
+  },
+  {
+    id: 'stamp-hnd',
+    code: 'HND',
+    city: 'Tokyo Haneda',
+    country: 'JP',
+    motif: 'Mt. Fuji & Torii Gate',
+    caption: 'Tokyo Bay approach framed by Torii gate & Mt. Fuji.',
+  },
+  {
+    id: 'stamp-tpe',
+    code: 'TPE',
+    city: 'Taipei',
+    country: 'TW',
+    motif: 'Taipei 101 Spire',
+    caption: 'Stepped pagoda tower rising over Taoyuan tech corridor.',
+  },
+  {
+    id: 'stamp-hkg',
+    code: 'HKG',
+    city: 'Hong Kong',
+    country: 'HK',
+    motif: 'Victoria Harbour Junk',
+    caption: 'Chek Lap Kok gateway & classic battened harbour sail.',
+  },
+  {
+    id: 'stamp-dps',
+    code: 'DPS',
+    city: 'Denpasar (Bali)',
+    country: 'ID',
+    motif: 'Candi Bentar Gate',
+    caption: 'Iconic Balinese split temple gateway & tropical surf.',
+  },
+  {
+    id: 'stamp-nan',
+    code: 'NAN',
+    city: 'Nadi',
+    country: 'FJ',
+    motif: 'South Pacific Palms',
+    caption: 'Coral lagoon palms & Fiji island sun.',
   },
 ];
 
@@ -429,6 +477,91 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
         target: 2500,
         unlocked: cur >= 2500,
         label: `${cur.toLocaleString()} / 2,500 pax`,
+      };
+    },
+  },
+  {
+    id: 'pacific_gateway',
+    title: 'Pacific Gateway',
+    description:
+      'Open your first active international route to an Asia-Pacific gateway (NAN, DPS, SIN, TPE, HKG, or HND).',
+    rewardTokens: 2,
+    category: 'network',
+    evaluate: (state) => {
+      const hasApac = state.routes.some(
+        (r) =>
+          r.activeAircraftCount > 0 &&
+          (APAC_GATEWAY_CODES.has(r.from) || APAC_GATEWAY_CODES.has(r.to))
+      );
+      return {
+        current: hasApac ? 1 : 0,
+        target: 1,
+        unlocked: hasApac,
+      };
+    },
+  },
+  {
+    id: 'long_haul_flagship',
+    title: 'Long-Haul Flagship',
+    description: 'Fly a B787-9 widebody on an active sector into HND, TPE, or SIN.',
+    rewardTokens: 3,
+    category: 'fleet',
+    evaluate: (state) => {
+      const flagshipGateways = new Set(['HND', 'TPE', 'SIN']);
+      const active787Ids = new Set(
+        state.fleet
+          .filter((ac) => ac.specCode === 'B787-9' && ac.aogDaysRemaining === 0)
+          .map((ac) => ac.id)
+      );
+      const hasFlagship = state.routes.some(
+        (r) =>
+          (flagshipGateways.has(r.from) || flagshipGateways.has(r.to)) &&
+          r.aircraftIds.some((id) => active787Ids.has(id))
+      );
+      return {
+        current: hasFlagship ? 1 : 0,
+        target: 1,
+        unlocked: hasFlagship,
+      };
+    },
+  },
+  {
+    id: 'hub_feeder',
+    title: 'Hub Feeder',
+    description:
+      'Reach the maximum +20% domestic hub feed bonus (4+ domestic spokes) on an active international trunk.',
+    rewardTokens: 2,
+    category: 'operations',
+    evaluate: (state) => {
+      let bestSpokes = 0;
+      let achieved = false;
+      for (const r of state.routes) {
+        if (r.activeAircraftCount <= 0) continue;
+        if (r.hubFeedSpokes > bestSpokes) bestSpokes = r.hubFeedSpokes;
+        if (r.hubFeedBonusPct >= 20) achieved = true;
+      }
+      return {
+        current: Math.min(4, bestSpokes),
+        target: 4,
+        unlocked: achieved,
+        label: `${bestSpokes} / 4 spokes`,
+      };
+    },
+  },
+  {
+    id: 'seasonal_strategist',
+    title: 'Seasonal Strategist',
+    description:
+      'Maintain ≥85% average network load factor for 15 days during Southern Winter (Jun–Aug).',
+    rewardTokens: 3,
+    category: 'challenge',
+    evaluate: (state) => {
+      const days = state.winterHighLoadDays;
+      return {
+        current: Math.min(15, days),
+        target: 15,
+        unlocked: days >= 15,
+        label: `${days} / 15 winter days`,
       };
     },
   },

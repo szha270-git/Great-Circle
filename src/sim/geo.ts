@@ -1,10 +1,12 @@
+import type { MapViewMode } from '../types/game';
+
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const EARTH_RADIUS_KM = 6371;
 
-// Reference latitude for cosine-corrected equirectangular projection across ANZ
-const REF_LAT = -30.5;
-const COS_REF_LAT = Math.cos(REF_LAT * DEG_TO_RAD);
+// Reference latitudes for cosine-corrected equirectangular projection
+const ANZ_COS_REF_LAT = Math.cos(-30.5 * DEG_TO_RAD);
+const APAC_COS_REF_LAT = Math.cos(-8.0 * DEG_TO_RAD);
 
 // Geographic bounding box of Australia + New Zealand with comfortable cartographic margins
 export const ANZ_BOUNDS = {
@@ -14,12 +16,24 @@ export const ANZ_BOUNDS = {
   maxLat: -8.6,
 };
 
+// Wider Asia-Pacific bounding box framing ANZ, Fiji, Southeast Asia, and Northeast Asia
+export const APAC_BOUNDS = {
+  minLon: 98.5,
+  maxLon: 182.0,
+  minLat: -48.5,
+  maxLat: 41.5,
+};
+
 export interface MapTransform {
   width: number;
   height: number;
   scale: number; // pixels per projected degree
   offsetX: number;
   offsetY: number;
+  minLon: number;
+  maxLat: number;
+  cosRefLat: number;
+  viewMode: MapViewMode;
   zoom: number;
   panX: number;
   panY: number;
@@ -30,17 +44,21 @@ export function createMapTransform(
   height: number,
   zoom = 1,
   panX = 0,
-  panY = 0
+  panY = 0,
+  viewMode: MapViewMode = 'anz'
 ): MapTransform {
-  const padX = Math.max(36, width * 0.045);
+  const bounds = viewMode === 'apac' ? APAC_BOUNDS : ANZ_BOUNDS;
+  const cosRefLat = viewMode === 'apac' ? APAC_COS_REF_LAT : ANZ_COS_REF_LAT;
+
+  const padX = Math.max(24, width * (viewMode === 'apac' ? 0.035 : 0.045));
   const padTop = 76; // clear split-flap header bar
   const padBottom = Math.max(44, height * 0.06);
 
   const availW = Math.max(200, width - padX * 2);
   const availH = Math.max(200, height - padTop - padBottom);
 
-  const spanX = (ANZ_BOUNDS.maxLon - ANZ_BOUNDS.minLon) * COS_REF_LAT;
-  const spanY = ANZ_BOUNDS.maxLat - ANZ_BOUNDS.minLat;
+  const spanX = (bounds.maxLon - bounds.minLon) * cosRefLat;
+  const spanY = bounds.maxLat - bounds.minLat;
 
   const baseScale = Math.min(availW / spanX, availH / spanY);
   const scale = baseScale * zoom;
@@ -57,12 +75,25 @@ export function createMapTransform(
   const offsetX = centerX + (baseOffsetX - centerX) * zoom + panX;
   const offsetY = centerY + (baseOffsetY - centerY) * zoom + panY;
 
-  return { width, height, scale, offsetX, offsetY, zoom, panX, panY };
+  return {
+    width,
+    height,
+    scale,
+    offsetX,
+    offsetY,
+    minLon: bounds.minLon,
+    maxLat: bounds.maxLat,
+    cosRefLat,
+    viewMode,
+    zoom,
+    panX,
+    panY,
+  };
 }
 
 export function project(lon: number, lat: number, t: MapTransform): [number, number] {
-  const x = t.offsetX + (lon - ANZ_BOUNDS.minLon) * COS_REF_LAT * t.scale;
-  const y = t.offsetY + (ANZ_BOUNDS.maxLat - lat) * t.scale;
+  const x = t.offsetX + (lon - t.minLon) * t.cosRefLat * t.scale;
+  const y = t.offsetY + (t.maxLat - lat) * t.scale;
   return [x, y];
 }
 

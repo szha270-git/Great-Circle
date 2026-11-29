@@ -119,6 +119,86 @@ export function CityStampSvg({
             <path d="M25 59 Q38 56 50 59 T75 59" strokeWidth="1.6" />
           </g>
         );
+      case 'stamp-sin':
+        // Singapore Marina Bay triple towers & SkyPark arc
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M22 33 Q50 26 78 32 L76 37 Q50 32 24 37 Z" />
+            <line x1="33" y1="36" x2="31" y2="57" />
+            <line x1="38" y1="36" x2="39" y2="57" />
+            <line x1="48" y1="35" x2="47" y2="57" />
+            <line x1="53" y1="35" x2="54" y2="57" />
+            <line x1="63" y1="36" x2="62" y2="57" />
+            <line x1="68" y1="36" x2="69" y2="57" />
+            <line x1="20" y1="57" x2="80" y2="57" />
+            <path d="M24 63 Q37 60 50 63 T76 63" strokeWidth="1.6" />
+          </g>
+        );
+      case 'stamp-hnd':
+        // Tokyo Haneda Mt. Fuji peak & minimalist Torii gate
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M18 57 L41 28 L59 28 L82 57" strokeWidth="1.9" />
+            <polyline points="37,34 44,37 50,33 56,37 63,34" strokeWidth="1.5" />
+            {/* Torii gate foreground */}
+            <path d="M31 41 Q50 45 69 41" strokeWidth="2.5" />
+            <line x1="35" y1="47" x2="65" y2="47" />
+            <line x1="40" y1="43" x2="40" y2="58" />
+            <line x1="60" y1="43" x2="60" y2="58" />
+            <line x1="20" y1="58" x2="80" y2="58" />
+          </g>
+        );
+      case 'stamp-tpe':
+        // Taipei 101 stepped pagoda spire & cloud accent
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="50" y1="18" x2="50" y2="27" />
+            <polygon points="46,27 54,27 52,33 48,33" />
+            <polygon points="43,33 57,33 54,40 46,40" />
+            <polygon points="42,40 58,40 55,47 45,47" />
+            <polygon points="41,47 59,47 56,57 44,57" />
+            <path d="M22 44 Q28 40 35 44" strokeWidth="1.6" />
+            <path d="M65 39 Q71 35 78 39" strokeWidth="1.6" />
+            <line x1="20" y1="57" x2="80" y2="57" />
+          </g>
+        );
+      case 'stamp-hkg':
+        // Hong Kong Victoria Harbour battened junk sail & Peak silhouette
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M34 53 Q37 31 61 25 Q63 40 59 53 Z" />
+            <line x1="37" y1="35" x2="61" y2="32" strokeWidth="1.4" />
+            <line x1="35" y1="42" x2="60" y2="40" strokeWidth="1.4" />
+            <line x1="35" y1="48" x2="59" y2="47" strokeWidth="1.4" />
+            <path d="M25 53 L73 53 L66 60 L32 60 Z" />
+            <path d="M20 64 Q35 61 50 64 T80 64" strokeWidth="1.6" />
+          </g>
+        );
+      case 'stamp-dps':
+        // Bali Candi Bentar split temple gate & tropical horizon
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="24,57 24,51 29,51 29,44 34,44 34,36 39,36 43,25 43,57" />
+            <polyline points="76,57 76,51 71,51 71,44 66,44 66,36 61,36 57,25 57,57" />
+            <circle cx="50" cy="39" r="3.5" strokeWidth="1.6" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+            <path d="M25 63 Q38 60 50 63 T75 63" strokeWidth="1.6" />
+          </g>
+        );
+      case 'stamp-nan':
+        // Nadi South Pacific palms, sun & lagoon arc
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="64" cy="34" r="7" />
+            <path d="M40 57 Q42 44 47 34" />
+            <path d="M47 34 Q36 30 28 36" />
+            <path d="M47 34 Q40 24 31 27" />
+            <path d="M47 34 Q53 24 61 28" />
+            <path d="M47 34 Q55 34 60 41" />
+            <path d="M22 57 Q48 52 78 57" />
+            <path d="M26 63 Q40 60 54 63 T76 63" strokeWidth="1.6" />
+          </g>
+        );
       case 'stamp-chc':
       default:
         // Christchurch cathedral spire & Canterbury plains compass

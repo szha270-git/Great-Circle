@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import {
-  AIRPORTS,
+  ANZ_AIRPORTS,
   GAME_MODE_CONFIG,
   formatPopCompact,
   loadRushBestRecord,
 } from '../sim/catalog';
 import type { LogbookState } from '../sim/logbook';
-import type { AirportSpec, CountryCode, GameMode } from '../types/game';
+import type { AirportSpec, GameMode } from '../types/game';
 import { CityStampSvg } from './CollectibleArtwork';
 
 interface HubSelectorModalProps {
@@ -32,8 +32,8 @@ function getDemandTier(ap: AirportSpec): {
   return { label: 'Regional Challenge', tone: 'amber' };
 }
 
-const AU_AIRPORTS = AIRPORTS.filter((a) => a.country === 'AU');
-const NZ_AIRPORTS = AIRPORTS.filter((a) => a.country === 'NZ');
+const AU_AIRPORTS = ANZ_AIRPORTS.filter((a) => a.country === 'AU');
+const NZ_AIRPORTS = ANZ_AIRPORTS.filter((a) => a.country === 'NZ');
 
 export function HubSelectorModal({
   initialMode = 'executive',
@@ -44,7 +44,7 @@ export function HubSelectorModal({
 }: HubSelectorModalProps) {
   const [airlineName, setAirlineName] = useState(initialAirlineName);
   const [gameMode, setGameMode] = useState<GameMode>(initialMode);
-  const [countryTab, setCountryTab] = useState<CountryCode>('AU');
+  const [countryTab, setCountryTab] = useState<'AU' | 'NZ'>('AU');
   const rushBest = loadRushBestRecord();
   const modeCfg = GAME_MODE_CONFIG[gameMode];
 
@@ -146,7 +146,7 @@ export function HubSelectorModal({
 
           <div className="hub-selector-header">
             <div className="section-label" style={{ marginBottom: 0 }}>
-              Select Starting Base ({AIRPORTS.length} ANZ Airports)
+              Select Starting Base ({ANZ_AIRPORTS.length} ANZ Airports)
             </div>
             <div className="country-tabs" role="tablist" aria-label="Airport country filter">
               <button

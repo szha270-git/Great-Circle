@@ -1,6 +1,7 @@
 import {
   AIRCRAFT_BY_CODE,
   AIRPORTS_BY_CODE,
+  COUNTRY_LABELS,
   SERVICE_TIER_CONFIG,
   formatMoneyCompact,
   formatPopCompact,
@@ -14,6 +15,7 @@ import {
   checkAircraftRouteRemoval,
   getAircraftRouteFrequency,
   getAircraftUtilisation,
+  getAirportSeasonSummary,
   getGateSlotUpgradeCost,
   getMaxAdditionalRoundTrips,
   getRoundTripHours,
@@ -37,6 +39,7 @@ interface InspectorPanelProps {
   onCloseRoute: (routeId: string) => void;
   onBuyGateSlots: (airportCode: string) => void;
   onUpgradeHub: (airportCode: string) => void;
+  onUnlockApac: () => void;
   onOpenMarket: () => void;
 }
 
@@ -53,6 +56,7 @@ export function InspectorPanel({
   onCloseRoute,
   onBuyGateSlots,
   onUpgradeHub,
+  onUnlockApac,
   onOpenMarket,
 }: InspectorPanelProps) {
   if (!selection) return null;
@@ -76,6 +80,8 @@ export function InspectorPanel({
     const connectedRoutes = state.routes.filter(
       (r) => r.from === spec.code || r.to === spec.code
     );
+    const seasonSummary = getAirportSeasonSummary(spec, state.month);
+    const isLockedGateway = Boolean(spec.isApacGateway) && !state.apacUnlocked;
 
     const runwaySummary =
       spec.runwayLengthM >= 2800
@@ -91,7 +97,7 @@ export function InspectorPanel({
         <div className="card-header">
           <div>
             <div className="card-kicker">
-              {spec.country === 'AU' ? 'AUSTRALIA' : 'NEW ZEALAND'} · {spec.region}
+              {COUNTRY_LABELS[spec.country]} · {spec.region}
             </div>
             <div className="card-title-row">
               <span className={`iata-pill ${ap.isHub ? 'hub' : ''}`}>{spec.code}</span>
@@ -110,6 +116,46 @@ export function InspectorPanel({
         </div>
 
         <div className="card-body">
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {spec.isApacGateway ? (
+              <span className={`badge ${isLockedGateway ? 'amber' : 'teal'}`}>
+                {isLockedGateway ? 'APAC Gateway · Locked' : 'APAC International Gateway'}
+              </span>
+            ) : null}
+            {spec.cargoIndex && spec.cargoIndex >= 8 ? (
+              <span className="badge brass">
+                Cargo Hub {spec.cargoIndex}/10
+              </span>
+            ) : null}
+            {seasonSummary ? (
+              <span
+                className={`badge ${seasonSummary.tone}`}
+                data-testid="airport-season-badge"
+              >
+                {seasonSummary.label}
+              </span>
+            ) : null}
+          </div>
+
+          {isLockedGateway ? (
+            <div className="callout-box warn">
+              <strong>Asia-Pacific Gateway Locked:</strong>{' '}
+              {state.apacEligible
+                ? 'Milestone reached! Unlock APAC gateways to launch long-haul flights here.'
+                : 'Acquire an A321XLR / B787-9 or operate 4 active ANZ routes to unlock APAC gateways.'}
+              {state.apacEligible ? (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ marginTop: 8, width: '100%', justifyContent: 'center' }}
+                  onClick={onUnlockApac}
+                >
+                  Unlock APAC Gateways
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="stat-grid">
             <div className="stat-box">
               <div className="stat-label">Population</div>
@@ -185,26 +231,26 @@ export function InspectorPanel({
                 </div>
               ) : null}
             </div>
-          ) : (
+          ) : !isLockedGateway ? (
             <div className="callout-box info">
               Not yet served. Click and drag from a hub or connected city to{' '}
               <strong>{spec.code}</strong> on the map to launch flights.
             </div>
-          )}
+          ) : null}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <button
               id={`buy-slots-${spec.code}`}
               type="button"
               className="btn-primary"
-              disabled={state.cash < slotCost}
+              disabled={state.cash < slotCost || isLockedGateway}
               onClick={() => onBuyGateSlots(spec.code)}
             >
               <span>Buy +{GATE_SLOT_BUNDLE_SIZE} Gate Slots</span>
               <span className="mono">{formatMoneyCompact(slotCost)}</span>
             </button>
 
-            {!ap.isHub ? (
+            {!spec.isApacGateway && !ap.isHub ? (
               <button
                 id={`upgrade-hub-${spec.code}`}
                 type="button"
@@ -215,11 +261,11 @@ export function InspectorPanel({
                 <span>Establish Hub (+{HUB_EXTRA_SLOTS} slots &amp; 1-stop)</span>
                 <span className="mono">{formatMoneyCompact(HUB_UPGRADE_COST)}</span>
               </button>
-            ) : (
+            ) : ap.isHub ? (
               <div className="badge teal" style={{ alignSelf: 'flex-start' }}>
-                {ap.isPrimaryHub ? 'Primary Hub · 1-Stop Connections Active' : 'Secondary Hub · 1-Stop Active'}
+                {ap.isPrimaryHub ? 'Primary Hub · 1-Stop & Feed Active' : 'Secondary Hub · 1-Stop & Feed Active'}
               </div>
-            )}
+            ) : null}
           </div>
 
           <div>
@@ -375,9 +421,21 @@ export function InspectorPanel({
             <span className={`badge ${knockTone}`}>
               BITRE Cancel {route.cancelRiskPct}% · Knock-On {route.knockOnRiskLevel}
             </span>
-            {route.seasonMultiplier > 1.05 ? (
-              <span className="badge amber">
-                Seasonal +{Math.round((route.seasonMultiplier - 1) * 100)}%
+            {route.seasonLabel ? (
+              <span
+                className={`badge ${route.seasonMultiplier < 1 ? 'neutral' : 'amber'}`}
+                data-testid="route-season-badge"
+              >
+                {route.seasonLabel}
+              </span>
+            ) : null}
+            {route.hubFeedBonusPct > 0 ? (
+              <span
+                className="badge sage"
+                data-testid="hub-feed-badge"
+                title={`Domestic feeder spokes boost international load factor & belly cargo by +${route.hubFeedBonusPct}%`}
+              >
+                Hub feed +{route.hubFeedBonusPct}% ({route.hubFeedSpokes} spokes)
               </span>
             ) : null}
             {route.hasDrivingPenalty ? (
@@ -394,6 +452,21 @@ export function InspectorPanel({
               </span>
             ) : null}
           </div>
+
+          {fromSpec.country !== toSpec.country &&
+          route.hubFeedBonusPct === 0 &&
+          ((state.airports[route.from]?.isHub && !fromSpec.isApacGateway) ||
+            (state.airports[route.to]?.isHub && !toSpec.isApacGateway)) ? (
+            <div className="callout-box info" data-testid="hub-feed-tip">
+              <strong>Hub Feed Bonus:</strong> Operate 2+ domestic feeder routes at{' '}
+              <strong>
+                {state.airports[route.from]?.isHub && !fromSpec.isApacGateway
+                  ? route.from
+                  : route.to}
+              </strong>{' '}
+              for up to <strong>+20%</strong> international load factor &amp; belly cargo.
+            </div>
+          ) : null}
 
           {route.aogAircraftCount > 0 && route.activeAircraftCount === 0 ? (
             <div className="callout-box crimson">

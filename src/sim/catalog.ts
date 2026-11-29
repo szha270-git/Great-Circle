@@ -5,6 +5,7 @@ import type {
   AircraftCategory,
   AircraftSpec,
   AirportSpec,
+  CountryCode,
   FuelPriceTier,
   GameMode,
   HazardsCatalog,
@@ -14,6 +15,10 @@ import type {
 } from '../types/game';
 
 export const AIRPORTS: AirportSpec[] = airportsData as AirportSpec[];
+export const ANZ_AIRPORTS: AirportSpec[] = AIRPORTS.filter((a) => !a.isApacGateway);
+export const APAC_AIRPORTS: AirportSpec[] = AIRPORTS.filter((a) => Boolean(a.isApacGateway));
+export const APAC_GATEWAY_CODES = new Set<string>(APAC_AIRPORTS.map((a) => a.code));
+
 export const AIRCRAFT_CATALOG: AircraftSpec[] = aircraftData as AircraftSpec[];
 export const HAZARDS_CATALOG: HazardsCatalog =
   hazardsData as unknown as HazardsCatalog;
@@ -26,7 +31,18 @@ export const AIRCRAFT_BY_CODE: Record<string, AircraftSpec> = Object.fromEntries
   AIRCRAFT_CATALOG.map((ac) => [ac.code, ac])
 );
 
-export const STARTER_HUB_CODES: string[] = AIRPORTS.map((a) => a.code);
+export const STARTER_HUB_CODES: string[] = ANZ_AIRPORTS.map((a) => a.code);
+
+export const COUNTRY_LABELS: Record<CountryCode, string> = {
+  AU: 'AUSTRALIA',
+  NZ: 'NEW ZEALAND',
+  FJ: 'FIJI',
+  ID: 'INDONESIA',
+  SG: 'SINGAPORE',
+  TW: 'TAIWAN',
+  HK: 'HONG KONG',
+  JP: 'JAPAN',
+};
 
 export const MONTH_NAMES = [
   'JAN',
@@ -198,30 +214,33 @@ export function getSeasonInfo(month: number): {
   detail: string;
   active: boolean;
 } {
-  if (month === 12 || month === 1) {
+  if (month === 12 || month === 1 || month === 2) {
     return {
-      label: 'SUMMER TASMAN PEAK',
-      detail: 'Trans-Tasman +45% · QLD Storm Risk',
+      label: month === 1 ? 'SUMMER PEAK · JAN LULL' : 'SOUTHERN SUMMER PEAK',
+      detail:
+        month === 1
+          ? 'Tasman/Holiday +35% · SYD–MEL/CBR biz -10%'
+          : 'Coastal & Tasman holiday surge +26–35%',
       active: true,
     };
   }
   if (month >= 6 && month <= 8) {
     return {
-      label: 'WINTER SKI & FOG',
-      detail: 'ZQN +65% · AKL Fog & Alpine Cloud',
+      label: 'WINTER SKI & SUN',
+      detail: 'ZQN/CHC ski +36–42% · CNS/DRW/NAN/DPS +38%',
       active: true,
     };
   }
   if (month === 9) {
     return {
       label: 'TROPICAL DRY PEAK',
-      detail: 'Cairns & Top End +35% · WLG Gales',
+      detail: 'CNS/DRW/NAN/DPS +24% · WLG Gales',
       active: true,
     };
   }
   return {
     label: 'STEADY SEASON',
-    detail: 'Baseline ANZ demand & weather',
+    detail: 'Baseline ANZ & APAC demand',
     active: false,
   };
 }
