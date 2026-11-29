@@ -1,0 +1,138 @@
+{
+  "bitreBaselines": {
+    "defaultCancelRate": 0.019,
+    "defaultDelayRate": 0.21,
+    "trunkOverrides": {
+      "MEL-SYD": {
+        "cancelRate": 0.044,
+        "delayRate": 0.29,
+        "label": "Golden Triangle Trunk"
+      },
+      "BNE-SYD": {
+        "cancelRate": 0.039,
+        "delayRate": 0.27,
+        "label": "East Coast Trunk"
+      },
+      "BNE-MEL": {
+        "cancelRate": 0.032,
+        "delayRate": 0.25,
+        "label": "East Coast Trunk"
+      },
+      "CBR-SYD": {
+        "cancelRate": 0.046,
+        "delayRate": 0.28,
+        "label": "Slot & Curfew Corridor"
+      }
+    }
+  },
+  "hazards": [
+    {
+      "id": "qld-summer-storm",
+      "name": "Subtropical Thunderstorm Cell",
+      "type": "weather",
+      "airports": ["BNE", "OOL", "CNS"],
+      "peakMonths": [11, 12, 1, 2, 3],
+      "offPeakMultiplier": 0.2,
+      "baseWeight": 1.35,
+      "controllable": false,
+      "causesAOG": false,
+      "operationalCostRange": [18000, 38000],
+      "summary": "Severe summer thunderstorm cells and heavy rain triggered holding patterns and tarmac ramp closures."
+    },
+    {
+      "id": "lightning-strike-aog",
+      "name": "In-Flight Lightning Strike",
+      "type": "lightning",
+      "airports": ["BNE", "OOL", "CNS", "DRW", "SYD"],
+      "peakMonths": [11, 12, 1, 2, 3],
+      "offPeakMultiplier": 0.22,
+      "baseWeight": 0.72,
+      "controllable": false,
+      "causesAOG": true,
+      "aogDaysRange": [1, 3],
+      "operationalCostRange": [190000, 380000],
+      "summary": "Static discharge on approach requires mandatory airframe NDT inspection and AOG maintenance sign-off."
+    },
+    {
+      "id": "tropical-monsoon-flood",
+      "name": "Tropical Deluge & Ramp Flooding",
+      "type": "weather",
+      "airports": ["CNS", "DRW", "BNE"],
+      "peakMonths": [12, 1, 2, 3],
+      "offPeakMultiplier": 0.12,
+      "baseWeight": 0.95,
+      "controllable": false,
+      "causesAOG": false,
+      "operationalCostRange": [24000, 48000],
+      "summary": "Intense monsoon rain flooded aprons and halted ground handling across the terminal."
+    },
+    {
+      "id": "akl-winter-fog",
+      "name": "Auckland Morning Radiation Fog",
+      "type": "weather",
+      "airports": ["AKL"],
+      "peakMonths": [5, 6, 7, 8],
+      "offPeakMultiplier": 0.15,
+      "baseWeight": 1.5,
+      "controllable": false,
+      "causesAOG": false,
+      "operationalCostRange": [20000, 42000],
+      "summary": "Dense winter morning fog across the Manukau basin slashed arrival acceptance rates at Auckland."
+    },
+    {
+      "id": "wlg-wind-diversion",
+      "name": "Cook Strait Wind Shear Diversion",
+      "type": "diversion",
+      "airports": ["WLG"],
+      "alternateAirports": ["AKL", "CHC"],
+      "peakMonths": [4, 5, 8, 9, 10, 11],
+      "offPeakMultiplier": 0.6,
+      "baseWeight": 1.4,
+      "controllable": false,
+      "causesAOG": false,
+      "operationalCostRange": [42000, 76000],
+      "summary": "Violent southerly gusts and Cook Strait wind shear forced an active flight to divert to an alternate hub."
+    },
+    {
+      "id": "zqn-alpine-diversion",
+      "name": "Alpine Low Cloud Diversion",
+      "type": "diversion",
+      "airports": ["ZQN"],
+      "alternateAirports": ["CHC", "DUD", "AKL"],
+      "peakMonths": [5, 6, 7, 8, 9],
+      "offPeakMultiplier": 0.4,
+      "baseWeight": 1.45,
+      "controllable": false,
+      "causesAOG": false,
+      "operationalCostRange": [45000, 82000],
+      "summary": "Low alpine cloud ceiling and valley rotor closed RNAV approaches into Queenstown, forcing a diversion."
+    },
+    {
+      "id": "trunk-curfew-knockon",
+      "name": "Airspace Congestion & Curfew Knock-On",
+      "type": "knockon",
+      "airports": ["SYD", "MEL"],
+      "peakMonths": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      "offPeakMultiplier": 1.0,
+      "baseWeight": 1.25,
+      "controllable": true,
+      "causesAOG": false,
+      "operationalCostRange": [22000, 52000],
+      "summary": "Tight turnarounds compounded East Coast crosswinds and airspace congestion into late-arrival curfew pressure."
+    },
+    {
+      "id": "technical-aog",
+      "name": "Unscheduled Technical Fault (AOG)",
+      "type": "mechanical",
+      "airports": ["*"],
+      "peakMonths": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      "offPeakMultiplier": 1.0,
+      "baseWeight": 0.42,
+      "controllable": true,
+      "causesAOG": true,
+      "aogDaysRange": [1, 3],
+      "operationalCostRange": [165000, 340000],
+      "summary": "Airline-controllable hydraulic/avionics defect at the gate grounded the airframe pending engineering release."
+    }
+  ]
+}

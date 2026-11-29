@@ -1,0 +1,38 @@
+# Dependencies & Build
+node_modules/
+dist/
+dist-ssr/
+
+# Environment & Logs
+.env*
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Workspace home-dir runtime files (never commit)
+.android/
+.cache/
+.gemini/
+.gradle/
+.local/
+.npm/
+.ssh/
+.bash_logout
+.bashrc
+.profile

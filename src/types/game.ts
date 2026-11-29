@@ -1,0 +1,223 @@
+export type CountryCode = 'AU' | 'NZ';
+export type SeasonProfile = 'standard' | 'ski-winter' | 'tropical-winter';
+export type AircraftCategory =
+  | 'turboprop'
+  | 'regional-jet'
+  | 'narrowbody'
+  | 'long-narrowbody'
+  | 'widebody';
+
+export type ServiceTier = 'full-service' | 'low-cost' | 'extra-low-cost';
+export type SimSpeed = 0 | 1 | 2 | 4;
+
+export type HazardEventType =
+  | 'weather'
+  | 'diversion'
+  | 'knockon'
+  | 'lightning'
+  | 'mechanical';
+
+export interface BitreTrunkOverride {
+  cancelRate: number;
+  delayRate: number;
+  label: string;
+}
+
+export interface HazardSpec {
+  id: string;
+  name: string;
+  type: HazardEventType;
+  airports: string[];
+  alternateAirports?: string[];
+  peakMonths: number[];
+  offPeakMultiplier: number;
+  baseWeight: number;
+  controllable: boolean;
+  causesAOG: boolean;
+  aogDaysRange?: [number, number];
+  operationalCostRange: [number, number];
+  summary: string;
+}
+
+export interface HazardsCatalog {
+  bitreBaselines: {
+    defaultCancelRate: number;
+    defaultDelayRate: number;
+    trunkOverrides: Record<string, BitreTrunkOverride>;
+  };
+  hazards: HazardSpec[];
+}
+
+export interface AirportSpec {
+  code: string;
+  name: string;
+  country: CountryCode;
+  region: string;
+  lat: number;
+  lon: number;
+  runwayLengthM: number;
+  initialGateSlots: number;
+  basePopulation: number;
+  annualGrowthRate: number;
+  businessIndex: number;
+  leisureIndex: number;
+  starterHub: boolean;
+  seasonProfile: SeasonProfile;
+  labelOffset: [number, number];
+}
+
+export interface AircraftSpec {
+  code: string;
+  name: string;
+  category: AircraftCategory;
+  seats: number;
+  maxRangeKm: number;
+  cruiseSpeedKmh: number;
+  minRunwayM: number;
+  purchaseCost: number;
+  monthlyLeaseCost: number;
+  operatingCostPerKm: number;
+  landingFee: number;
+  turnaroundHours: number;
+  silhouetteScale: number;
+  description: string;
+}
+
+export interface AirportRuntime {
+  code: string;
+  population: number;
+  gateSlots: number;
+  extraSlotsPurchased: number;
+  isHub: boolean;
+  isPrimaryHub: boolean;
+  usedSlots: number;
+  backlog: number;
+  backlogCapacity: number;
+  pressure: number; // 0..1+
+  isConnected: boolean;
+  dailyUnserved: number;
+  dailyDelayPenalty: number;
+  dailyPassengersHandled: number;
+}
+
+export interface OwnedAircraft {
+  id: string;
+  registration: string;
+  specCode: string;
+  ownership: 'owned' | 'leased';
+  assignedRouteId: string | null;
+  phaseOffset: number; // 0..1 animation phase offset
+  direction: 1 | -1;
+  // AOG Maintenance grounding (24-72 in-game hours = 1-3 in-game days)
+  aogDaysRemaining: number;
+  aogReason?: string;
+}
+
+export interface Route {
+  id: string;
+  from: string;
+  to: string;
+  distanceKm: number;
+  serviceTier: ServiceTier;
+  aircraftIds: string[];
+  // Live computed metrics (updated on route/day recalculation)
+  directDemand: number;
+  connectingDemand: number;
+  totalDemand: number;
+  dailySeats: number;
+  dailyRoundTrips: number;
+  passengersCarried: number;
+  unservedPassengers: number;
+  loadFactor: number; // 0..1
+  dailyRevenue: number;
+  dailyAncillaryRevenue: number;
+  dailyCost: number;
+  dailyProfit: number;
+  throttleFactor: number; // 0..1 if airport gate slots are oversubscribed
+  seasonMultiplier: number;
+  hasDrivingPenalty: boolean;
+  // BITRE & operational risk telemetry
+  cancelRiskPct: number;
+  knockOnRiskLevel: 'Low' | 'Moderate' | 'High';
+  activeAircraftCount: number;
+  aogAircraftCount: number;
+}
+
+export interface ActiveOpsEvent {
+  id: number;
+  hazardId: string;
+  type: HazardEventType;
+  title: string;
+  summary: string;
+  controllable: boolean;
+  routeId: string;
+  routeLabel: string;
+  airportCode: string;
+  alternateAirportCode?: string;
+  aircraftId: string;
+  aircraftCode: string;
+  aircraftReg: string;
+  serviceTier: ServiceTier;
+  affectedPassengers: number;
+  operationalCost: number; // diversion fuel/repositioning or AOG repair bill
+  aogDays: number; // 0 or 1..3 (24-72h)
+  spareAircraftId?: string;
+  spareAircraftLabel?: string;
+}
+
+export type OpsResolutionChoice =
+  | { kind: 'minimum' }
+  | { kind: 'vouchers' }
+  | { kind: 'full-care' }
+  | { kind: 'dispatch-spare' }
+  | { kind: 'custom'; perPaxAmount: number };
+
+export interface TutorialProgress {
+  dismissed: boolean;
+  step1OpenedRoute: boolean;
+  step2ConfiguredServiceAndPlane: boolean;
+  step3CheckedBacklogOrSlots: boolean;
+  step4HandledEvent: boolean;
+}
+
+export interface ToastNotice {
+  id: number;
+  message: string;
+  tone: 'info' | 'warn' | 'good';
+  createdAt: number;
+}
+
+export type Selection =
+  | { type: 'airport'; code: string }
+  | { type: 'route'; id: string }
+  | { type: 'aircraft'; id: string }
+  | null;
+
+export interface GameState {
+  started: boolean;
+  year: number;
+  month: number; // 1..12
+  day: number; // 1..30
+  totalDays: number;
+  dayProgress: number; // 0..1 continuous within current day
+  speed: SimSpeed;
+  resumeSpeed: SimSpeed;
+  cash: number;
+  dailyRevenue: number;
+  dailyCost: number;
+  dailyDelayPenalty: number;
+  dailyNetProfit: number;
+  monthlyLeaseTotal: number;
+  reputation: number; // 0..100
+  dailyPassengers: number;
+  dailyConnectingPassengers: number;
+  airports: Record<string, AirportRuntime>;
+  routes: Route[];
+  fleet: OwnedAircraft[];
+  nextAircraftSeq: number;
+  nextEventSeq: number;
+  daysSinceLastEvent: number;
+  activeEvent: ActiveOpsEvent | null;
+  eventsResolvedCount: number;
+  notices: ToastNotice[];
+}
