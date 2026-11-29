@@ -111,6 +111,7 @@ export interface OwnedAircraft {
   // AOG Maintenance grounding (24-72 in-game hours = 1-3 in-game days)
   aogDaysRemaining: number;
   aogReason?: string;
+  deliveredDay: number;
 }
 
 export interface Route {
@@ -217,6 +218,8 @@ export interface GameState {
   nextAircraftSeq: number;
   nextEventSeq: number;
   daysSinceLastEvent: number;
+  daysSinceLastMinorEvent: number;
+  lastMajorEventRealMs: number;
   activeEvent: ActiveOpsEvent | null;
   eventsResolvedCount: number;
   notices: ToastNotice[];

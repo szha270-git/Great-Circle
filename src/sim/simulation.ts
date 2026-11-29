@@ -247,6 +247,8 @@ export function createPreStartState(): GameState {
     nextAircraftSeq: 1,
     nextEventSeq: 1,
     daysSinceLastEvent: 0,
+    daysSinceLastMinorEvent: 0,
+    lastMajorEventRealMs: 0,
     activeEvent: null,
     eventsResolvedCount: 0,
     notices: [],
@@ -267,6 +269,7 @@ export function startGameWithHub(hubCode: string): GameState {
       phaseOffset: 0.12,
       direction: 1,
       aogDaysRemaining: 0,
+      deliveredDay: 0,
     },
     {
       id: 'ac-2',
@@ -277,6 +280,7 @@ export function startGameWithHub(hubCode: string): GameState {
       phaseOffset: 0.58,
       direction: -1,
       aogDaysRemaining: 0,
+      deliveredDay: 0,
     },
   ];
 
@@ -304,6 +308,8 @@ export function startGameWithHub(hubCode: string): GameState {
     nextAircraftSeq: 3,
     nextEventSeq: 1,
     daysSinceLastEvent: 0,
+    daysSinceLastMinorEvent: 0,
+    lastMajorEventRealMs: 0,
     activeEvent: null,
     eventsResolvedCount: 0,
     notices: [
@@ -587,22 +593,126 @@ function randBetween(min: number, max: number): number {
   return min + Math.random() * (max - min);
 }
 
+const MAJOR_EVENT_REAL_COOLDOWN_MS = 35_000;
+const MAJOR_EVENT_GAME_COOLDOWN_DAYS = 52;
+const NEW_AIRCRAFT_GRACE_DAYS = 30;
+
 /**
- * Evaluates geography-aware seasonal hazards and BITRE trunk congestion risk
- * across active routes to generate a realistic operational event.
+ * Minor weather slowdowns & routine knock-on delays: handled automatically
+ * in the background with a brief non-blocking notice (never pauses or opens a modal).
  */
-function maybeGenerateOpsEvent(state: GameState): ActiveOpsEvent | null {
+function maybeApplyMinorOpsDelay(state: GameState): {
+  cashDelta: number;
+  repDelta: number;
+  notice?: string;
+} | null {
+  if (state.daysSinceLastMinorEvent < 16) return null;
+
+  const activeRoutes = state.routes.filter((r) => r.activeAircraftCount > 0);
+  if (activeRoutes.length === 0) return null;
+
+  const minorHazards = HAZARDS_CATALOG.hazards.filter(
+    (h) => h.type === 'weather' || h.type === 'knockon'
+  );
+  if (minorHazards.length === 0) return null;
+
+  interface Candidate {
+    route: Route;
+    airportCode: string;
+    hazard: HazardSpec;
+    weight: number;
+  }
+
+  const candidates: Candidate[] = [];
+  let totalWeight = 0;
+
+  for (const route of activeRoutes) {
+    const bitre = getBitreBaseline(route.id);
+    const tierCfg = SERVICE_TIER_CONFIG[route.serviceTier];
+    const corridorMult = bitre.delayRate / HAZARDS_CATALOG.bitreBaselines.defaultDelayRate;
+
+    for (const hazard of minorHazards) {
+      const matchesFrom =
+        hazard.airports.includes('*') || hazard.airports.includes(route.from);
+      const matchesTo =
+        hazard.airports.includes('*') || hazard.airports.includes(route.to);
+      if (!matchesFrom && !matchesTo) continue;
+
+      const airportCode = matchesFrom && matchesTo
+        ? Math.random() < 0.5
+          ? route.from
+          : route.to
+        : matchesFrom
+        ? route.from
+        : route.to;
+
+      const inPeak = hazard.peakMonths.includes(state.month);
+      const seasonWeight = inPeak ? 1.0 : hazard.offPeakMultiplier;
+      const tierWeight =
+        hazard.type === 'knockon' ? tierCfg.knockOnRiskMult * corridorMult : 1.0;
+
+      const weight = hazard.baseWeight * seasonWeight * tierWeight;
+      if (weight > 0.08) {
+        candidates.push({ route, airportCode, hazard, weight });
+        totalWeight += weight;
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  if (Math.random() > 0.14) return null;
+
+  let roll = Math.random() * totalWeight;
+  let picked = candidates[candidates.length - 1];
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) {
+      picked = c;
+      break;
+    }
+  }
+
+  const { route, airportCode, hazard } = picked;
+  const minorCost = Math.round(randBetween(7, 17)) * 1000;
+  const repHit =
+    hazard.type === 'weather' && route.serviceTier === 'extra-low-cost' ? 0 : -1;
+
+  return {
+    cashDelta: -minorCost,
+    repDelta: repHit,
+    notice: `Minor ${hazard.name.toLowerCase()} at ${airportCode} (${route.from}⇄${route.to}): ${formatMoneyCompact(
+      -minorCost,
+      true
+    )} delay handling.`,
+  };
+}
+
+/**
+ * Major operational crises (lightning AOG, severe diversion, mechanical AOG, or
+ * major curfew cascade): gated by BOTH in-game cooldown (45-60 days) and
+ * real-world cooldown (35s) so 4x fast-forward never spams modals.
+ */
+function maybeGenerateOpsEvent(
+  state: GameState,
+  nowMs: number
+): ActiveOpsEvent | null {
   if (state.activeEvent) return null;
 
   const activeRoutes = state.routes.filter((r) => r.activeAircraftCount > 0);
   if (activeRoutes.length === 0) return null;
 
-  // Ensure first event arrives smoothly within ~6-9 days of active ops for onboarding,
-  // then space subsequent events out so gameplay stays engaging without interruption fatigue.
-  const minCooldown = state.eventsResolvedCount === 0 ? 6 : 13;
-  if (state.daysSinceLastEvent < minCooldown) return null;
+  // Dual cooldown: in-game days + real-world wall-clock seconds
+  const minGameDays =
+    state.eventsResolvedCount === 0 ? 15 : MAJOR_EVENT_GAME_COOLDOWN_DAYS;
+  if (state.daysSinceLastEvent < minGameDays) return null;
 
-  // Build weighted candidate list across active routes × matching hazards
+  if (
+    state.lastMajorEventRealMs > 0 &&
+    nowMs - state.lastMajorEventRealMs < MAJOR_EVENT_REAL_COOLDOWN_MS
+  ) {
+    return null;
+  }
+
   interface Candidate {
     route: Route;
     airportCode: string;
@@ -616,9 +726,22 @@ function maybeGenerateOpsEvent(state: GameState): ActiveOpsEvent | null {
   for (const route of activeRoutes) {
     const bitre = getBitreBaseline(route.id);
     const tierCfg = SERVICE_TIER_CONFIG[route.serviceTier];
-    const corridorRiskMult = bitre.cancelRate / HAZARDS_CATALOG.bitreBaselines.defaultCancelRate;
+    const corridorRiskMult =
+      bitre.cancelRate / HAZARDS_CATALOG.bitreBaselines.defaultCancelRate;
+
+    const routePlanes = state.fleet.filter(
+      (ac) => ac.assignedRouteId === route.id && ac.aogDaysRemaining === 0
+    );
+    const hasSeasonedPlane = routePlanes.some(
+      (ac) => state.totalDays - ac.deliveredDay >= NEW_AIRCRAFT_GRACE_DAYS
+    );
 
     for (const hazard of HAZARDS_CATALOG.hazards) {
+      // Minor weather stays background-only; major crises are lightning, diversion,
+      // mechanical AOG, or severe trunk knock-on cascades
+      if (hazard.type === 'weather') continue;
+      if (hazard.type === 'mechanical' && !hasSeasonedPlane) continue;
+
       const matchesFrom =
         hazard.airports.includes('*') || hazard.airports.includes(route.from);
       const matchesTo =
@@ -636,13 +759,12 @@ function maybeGenerateOpsEvent(state: GameState): ActiveOpsEvent | null {
       const inPeak = hazard.peakMonths.includes(state.month);
       const seasonWeight = inPeak ? 1.0 : hazard.offPeakMultiplier;
 
-      // Knock-on delays scale sharply with tighter LCC / ULCC turnaround buffers
       const tierWeight =
         hazard.type === 'knockon'
-          ? tierCfg.knockOnRiskMult * corridorRiskMult
+          ? tierCfg.knockOnRiskMult * corridorRiskMult * 0.55
           : hazard.type === 'mechanical'
-          ? 0.85 + 0.15 * tierCfg.knockOnRiskMult
-          : 0.85 + 0.25 * corridorRiskMult;
+          ? 0.75 + 0.15 * tierCfg.knockOnRiskMult
+          : 0.9 + 0.25 * corridorRiskMult;
 
       const weight = hazard.baseWeight * seasonWeight * tierWeight;
       if (weight > 0.05) {
@@ -654,16 +776,15 @@ function maybeGenerateOpsEvent(state: GameState): ActiveOpsEvent | null {
 
   if (candidates.length === 0) return null;
 
-  // Daily trigger probability ramps up smoothly after cooldown
-  const overdueDays = state.daysSinceLastEvent - minCooldown;
+  // Calmer cadence (~2-4 major crises per 360-day year)
+  const overdueDays = state.daysSinceLastEvent - minGameDays;
   const triggerProb =
     state.eventsResolvedCount === 0
-      ? Math.min(0.65, 0.26 + overdueDays * 0.14)
-      : Math.min(0.32, 0.045 + totalRiskWeight * 0.012 + overdueDays * 0.016);
+      ? Math.min(0.45, 0.18 + overdueDays * 0.08)
+      : Math.min(0.16, 0.025 + totalRiskWeight * 0.004 + overdueDays * 0.004);
 
   if (Math.random() > triggerProb) return null;
 
-  // Weighted random pick
   let roll = Math.random() * totalRiskWeight;
   let picked = candidates[candidates.length - 1];
   for (const c of candidates) {
@@ -675,16 +796,22 @@ function maybeGenerateOpsEvent(state: GameState): ActiveOpsEvent | null {
   }
 
   const { route, airportCode, hazard } = picked;
-  const routePlanes = state.fleet.filter(
-    (ac) => ac.assignedRouteId === route.id && ac.aogDaysRemaining === 0
-  );
+  const routePlanes = state.fleet.filter((ac) => {
+    if (ac.assignedRouteId !== route.id || ac.aogDaysRemaining > 0) return false;
+    if (
+      hazard.type === 'mechanical' &&
+      state.totalDays - ac.deliveredDay < NEW_AIRCRAFT_GRACE_DAYS
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (routePlanes.length === 0) return null;
 
   const affectedPlane =
     routePlanes[Math.floor(Math.random() * routePlanes.length)];
   const planeSpec = AIRCRAFT_BY_CODE[affectedPlane.specCode];
 
-  // Find a compatible idle airworthy spare aircraft if one exists
   const fromSpec = AIRPORTS_BY_CODE[route.from];
   const toSpec = AIRPORTS_BY_CODE[route.to];
   const sparePlane = state.fleet.find((ac) => {
@@ -694,9 +821,13 @@ function maybeGenerateOpsEvent(state: GameState): ActiveOpsEvent | null {
       .compatible;
   });
 
-  const operationalCost = Math.round(
-    randBetween(hazard.operationalCostRange[0], hazard.operationalCostRange[1]) / 1000
-  ) * 1000;
+  const operationalCost =
+    Math.round(
+      randBetween(
+        hazard.operationalCostRange[0],
+        hazard.operationalCostRange[1]
+      ) / 1000
+    ) * 1000;
 
   const aogDays =
     hazard.causesAOG && hazard.aogDaysRange
@@ -925,6 +1056,7 @@ export function resolveOpsEventAction(
     routes: nextRoutes,
     activeEvent: null,
     daysSinceLastEvent: 0,
+    lastMajorEventRealMs: Date.now(),
     eventsResolvedCount: state.eventsResolvedCount + 1,
     speed: state.resumeSpeed > 0 ? state.resumeSpeed : 1,
     notices: pushNotice(
@@ -1072,6 +1204,7 @@ export function stepOneDay(prevState: GameState): GameState {
 
   const hasFlyingRoutes = state.routes.some((r) => r.activeAircraftCount > 0);
   const nextDaysSinceEvent = hasFlyingRoutes ? state.daysSinceLastEvent + 1 : 0;
+  let nextDaysSinceMinor = hasFlyingRoutes ? state.daysSinceLastMinorEvent + 1 : 0;
 
   let updated = recalculateNetworkMetrics({
     ...state,
@@ -1084,19 +1217,37 @@ export function stepOneDay(prevState: GameState): GameState {
     airports: nextAirports,
     fleet: nextFleet,
     daysSinceLastEvent: nextDaysSinceEvent,
+    daysSinceLastMinorEvent: nextDaysSinceMinor,
     notices,
   });
 
-  // Roll geography-aware random ops event
-  const triggered = maybeGenerateOpsEvent(updated);
+  const nowMs = Date.now();
+
+  // Roll major crisis first (dual cooldown: in-game days + 35s real-world)
+  const triggered = maybeGenerateOpsEvent(updated, nowMs);
   if (triggered) {
     updated = {
       ...updated,
       activeEvent: triggered,
       nextEventSeq: updated.nextEventSeq + 1,
+      lastMajorEventRealMs: nowMs,
       resumeSpeed: updated.speed > 0 ? updated.speed : updated.resumeSpeed,
       speed: 0, // pause cleanly while player handles Operations Dispatch
     };
+  } else {
+    // Minor weather slowdowns / routine delays: auto-handled with non-blocking toast
+    const minor = maybeApplyMinorOpsDelay(updated);
+    if (minor) {
+      updated = {
+        ...updated,
+        cash: updated.cash + minor.cashDelta,
+        reputation: Math.max(20, Math.min(100, updated.reputation + minor.repDelta)),
+        daysSinceLastMinorEvent: 0,
+        notices: minor.notice
+          ? pushNotice(updated.notices, minor.notice, 'warn')
+          : updated.notices,
+      };
+    }
   }
 
   return updated;
@@ -1361,6 +1512,7 @@ export function acquireAircraftAction(
     phaseOffset: Math.random(),
     direction: 1,
     aogDaysRemaining: 0,
+    deliveredDay: state.totalDays,
   };
 
   const nextState = recalculateNetworkMetrics({

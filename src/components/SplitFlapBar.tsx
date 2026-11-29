@@ -121,11 +121,11 @@ export function SplitFlapBar({
       ? 'warning'
       : 'negative';
 
-  const speeds: { val: SimSpeed; label: string; id: string }[] = [
-    { val: 0, label: 'II', id: 'speed-pause' },
-    { val: 1, label: '1×', id: 'speed-1x' },
-    { val: 2, label: '2×', id: 'speed-2x' },
-    { val: 4, label: '4×', id: 'speed-4x' },
+  const speeds: { val: SimSpeed; label: string; id: string; title: string }[] = [
+    { val: 0, label: 'Pause', id: 'speed-pause', title: 'Pause (Space)' },
+    { val: 1, label: '1×', id: 'speed-1x', title: '1x speed' },
+    { val: 2, label: '2×', id: 'speed-2x', title: '2x speed' },
+    { val: 4, label: '4×', id: 'speed-4x', title: '4x speed' },
   ];
 
   const fleetBadge =
@@ -201,9 +201,36 @@ export function SplitFlapBar({
               }`}
               disabled={state.activeEvent !== null}
               onClick={() => onSetSpeed(s.val)}
-              title={s.val === 0 ? 'Pause (Space)' : `${s.val}x speed`}
+              aria-label={s.title}
+              title={s.title}
             >
-              {s.label}
+              {s.val === 0 ? (
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 14 14"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <rect x="2.2" y="1.5" width="3.4" height="11" rx="1.1" />
+                  <rect x="8.4" y="1.5" width="3.4" height="11" rx="1.1" />
+                </svg>
+              ) : s.val === 1 ? (
+                <>
+                  <svg
+                    width="9"
+                    height="9"
+                    viewBox="0 0 12 12"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M2.5 1.6a.6.6 0 0 1 .9-.52l7 4.4a.6.6 0 0 1 0 1.04l-7 4.4a.6.6 0 0 1-.9-.52V1.6Z" />
+                  </svg>
+                  <span>1×</span>
+                </>
+              ) : (
+                <span>{s.label}</span>
+              )}
             </button>
           ))}
         </div>
