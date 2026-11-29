@@ -6,8 +6,10 @@ import type {
   AircraftSpec,
   AirportSpec,
   FuelPriceTier,
+  GameMode,
   HazardsCatalog,
   MaintenancePolicy,
+  RushBestRecord,
   ServiceTier,
 } from '../types/game';
 
@@ -241,4 +243,84 @@ export function formatPopCompact(pop: number): string {
     return `${(pop / 1_000_000).toFixed(2)}M`;
   }
   return `${Math.round(pop / 1_000)}k`;
+}
+
+export interface GameModeSpec {
+  id: GameMode;
+  label: string;
+  short: string;
+  tagline: string;
+  startingCash: number;
+}
+
+export const GAME_MODE_CONFIG: Record<GameMode, GameModeSpec> = {
+  executive: {
+    id: 'executive',
+    label: 'Executive',
+    short: 'EXEC',
+    tagline:
+      'Strategic management — backlogs bleed reputation & draw rivals; avoid 0% rep or 30-day insolvency.',
+    startingCash: 15_000_000,
+  },
+  rush: {
+    id: 'rush',
+    label: 'Rush',
+    short: 'RUSH',
+    tagline:
+      'Fast-paced arcade pressure — demand ramps ~1.4× faster and terminal overflow starts a 20-day gridlock countdown.',
+    startingCash: 15_000_000,
+  },
+  sandbox: {
+    id: 'sandbox',
+    label: 'Sandbox',
+    short: 'SANDBOX',
+    tagline:
+      'Relaxed network builder — $250M auto-replenishing capital with no bankruptcy, ouster, or overcrowding fail states.',
+    startingCash: 250_000_000,
+  },
+};
+
+const RUSH_BEST_STORAGE_KEY = 'great-circle-rush-best-v1';
+
+export function loadRushBestRecord(): RushBestRecord | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(RUSH_BEST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RushBestRecord>;
+    const bestDays = Number(parsed.bestDays ?? 0);
+    const bestPassengers = Number(parsed.bestPassengers ?? 0);
+    if (!Number.isFinite(bestDays) || !Number.isFinite(bestPassengers)) {
+      return null;
+    }
+    if (bestDays <= 0 && bestPassengers <= 0) return null;
+    return { bestDays, bestPassengers };
+  } catch {
+    return null;
+  }
+}
+
+export function saveRushBestRecord(
+  daysOperated: number,
+  totalPassengers: number
+): {
+  record: RushBestRecord;
+  isNewBestDays: boolean;
+  isNewBestPassengers: boolean;
+} {
+  const prev = loadRushBestRecord();
+  const isNewBestDays = daysOperated > (prev?.bestDays ?? 0);
+  const isNewBestPassengers = totalPassengers > (prev?.bestPassengers ?? 0);
+  const record: RushBestRecord = {
+    bestDays: Math.max(prev?.bestDays ?? 0, daysOperated),
+    bestPassengers: Math.max(prev?.bestPassengers ?? 0, totalPassengers),
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(RUSH_BEST_STORAGE_KEY, JSON.stringify(record));
+    } catch {
+      // Ignore storage quota/privacy mode failures
+    }
+  }
+  return { record, isNewBestDays, isNewBestPassengers };
 }

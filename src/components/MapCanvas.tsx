@@ -837,6 +837,43 @@ export function MapCanvas({
             ctx.lineCap = 'round';
             ctx.stroke();
           }
+
+          // Rush mode: high-contrast crimson radial overflow countdown ring
+          if (st.gameMode === 'rush' && ap.overflowTimer > 0) {
+            const countR = isHub ? 21.5 : 18.5;
+            const timerFrac = Math.min(1, ap.overflowTimer / 100);
+            const isCritical = ap.overflowTimer >= 70;
+
+            // Gentle outer warning pulse above 70%
+            if (isCritical) {
+              ctx.beginPath();
+              ctx.arc(x, y, countR + 2.5 + pulsePhase * 5.5, 0, Math.PI * 2);
+              ctx.strokeStyle = `rgba(217, 43, 32, ${(1 - pulsePhase) * 0.65})`;
+              ctx.lineWidth = 2.2;
+              ctx.stroke();
+            }
+
+            // Crisp backing track for contrast on archival paper
+            ctx.beginPath();
+            ctx.arc(x, y, countR, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(184, 50, 39, 0.22)';
+            ctx.lineWidth = 4.0;
+            ctx.stroke();
+
+            // High-contrast crimson radial countdown arc
+            ctx.beginPath();
+            ctx.arc(
+              x,
+              y,
+              countR,
+              -Math.PI / 2,
+              -Math.PI / 2 + timerFrac * Math.PI * 2
+            );
+            ctx.strokeStyle = isCritical ? '#D92B20' : COLORS.crimson;
+            ctx.lineWidth = isCritical ? 4.4 : 3.8;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
         }
 
         // Hover / Selection / Snap Halo

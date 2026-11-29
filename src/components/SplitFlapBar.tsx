@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { FUEL_PRICE_CONFIG, formatMoneyCompact, getSeasonInfo } from '../sim/catalog';
+import {
+  FUEL_PRICE_CONFIG,
+  GAME_MODE_CONFIG,
+  formatMoneyCompact,
+  getSeasonInfo,
+} from '../sim/catalog';
 import { formatBoardDate } from '../sim/simulation';
 import type { GameState, SimSpeed } from '../types/game';
 
@@ -102,6 +107,7 @@ export function SplitFlapBar({
 }: SplitFlapBarProps) {
   const season = getSeasonInfo(state.month);
   const fuelCfg = FUEL_PRICE_CONFIG[state.fuelPriceTier];
+  const modeCfg = GAME_MODE_CONFIG[state.gameMode];
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
   const idleCount = state.fleet.filter(
     (f) => f.assignments.length === 0 && f.aogDaysRemaining === 0
@@ -150,10 +156,20 @@ export function SplitFlapBar({
             <circle cx="20" cy="9" r="2.2" fill="currentColor" stroke="none" />
           </svg>
         </div>
-        <div>
+        <div className="brand-copy">
           <h1 className="brand-title">Great Circle</h1>
           <div className="brand-sub">{state.airlineName.toUpperCase()}</div>
         </div>
+        {state.started ? (
+          <span
+            id="mode-badge"
+            data-mode={state.gameMode}
+            className={`mode-badge mode-${state.gameMode}`}
+            title={`${modeCfg.label} mode`}
+          >
+            {modeCfg.label}
+          </span>
+        ) : null}
       </div>
 
       <div className="flap-strip">
@@ -222,7 +238,7 @@ export function SplitFlapBar({
               className={`speed-btn ${s.val === 0 ? 'paused' : ''} ${
                 state.speed === s.val ? 'active' : ''
               }`}
-              disabled={state.activeEvent !== null}
+              disabled={state.activeEvent !== null || state.gameOver !== null}
               onClick={() => onSetSpeed(s.val)}
               aria-label={s.title}
               title={s.title}

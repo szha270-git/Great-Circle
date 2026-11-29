@@ -7,10 +7,30 @@ export type AircraftCategory =
   | 'long-narrowbody'
   | 'widebody';
 
+export type GameMode = 'executive' | 'rush' | 'sandbox';
 export type ServiceTier = 'full-service' | 'low-cost' | 'extra-low-cost';
 export type MaintenancePolicy = 'lean' | 'standard' | 'rigorous';
 export type FuelPriceTier = 'low' | 'normal' | 'elevated' | 'spike';
 export type SimSpeed = 0 | 1 | 2 | 4;
+
+export type GameOverReasonKind = 'gridlock' | 'ouster' | 'insolvency';
+
+export interface GameOverInfo {
+  kind: GameOverReasonKind;
+  title: string;
+  detail: string;
+  airportCode?: string;
+  daysOperated: number;
+  totalPassengers: number;
+  peakFleetSize: number;
+  finalReputation: number;
+  finalCash: number;
+}
+
+export interface RushBestRecord {
+  bestDays: number;
+  bestPassengers: number;
+}
 
 export type HazardEventType =
   | 'weather'
@@ -96,6 +116,7 @@ export interface AirportRuntime {
   backlog: number;
   backlogCapacity: number;
   pressure: number; // 0..1+
+  overflowTimer: number; // 0..100 (Rush mode severe overcrowding countdown)
   isConnected: boolean;
   dailyUnserved: number;
   dailyDelayPenalty: number;
@@ -251,6 +272,8 @@ export type Selection =
 
 export interface GameState {
   started: boolean;
+  gameMode: GameMode;
+  startingHubCode: string;
   airlineName: string;
   year: number;
   month: number; // 1..12
@@ -260,6 +283,7 @@ export interface GameState {
   speed: SimSpeed;
   resumeSpeed: SimSpeed;
   cash: number;
+  insolvencyDays: number; // consecutive days cash < -$250K in Executive mode
   dailyRevenue: number;
   dailyCargoRevenue: number;
   dailyCost: number;
@@ -269,6 +293,8 @@ export interface GameState {
   reputation: number; // 0..100
   dailyPassengers: number;
   dailyConnectingPassengers: number;
+  totalPassengersCarried: number;
+  peakFleetSize: number;
   maintenancePolicy: MaintenancePolicy;
   fuelPriceTier: FuelPriceTier;
   fuelPriceMult: number;
@@ -283,6 +309,7 @@ export interface GameState {
   daysSinceLastMinorEvent: number;
   lastMajorEventRealMs: number;
   activeEvent: ActiveOpsEvent | null;
+  gameOver: GameOverInfo | null;
   eventsResolvedCount: number;
   notices: ToastNotice[];
 }

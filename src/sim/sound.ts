@@ -113,3 +113,41 @@ export function playRadarPing(): void {
   osc.start(now);
   osc.stop(now + 0.45);
 }
+
+let lastOverflowChimeMs = 0;
+const OVERFLOW_CHIME_COOLDOWN_MS = 5000;
+
+/**
+ * Subtle aviation caution chime when a Rush-mode airport enters critical overflow (>75%).
+ * Throttled so fast-forward never spams audio alerts.
+ */
+export function playOverflowWarningChime(): void {
+  if (isMuted) return;
+  const nowMs = Date.now();
+  if (nowMs - lastOverflowChimeMs < OVERFLOW_CHIME_COOLDOWN_MS) return;
+
+  const ctx = ensureContext();
+  if (!ctx || ctx.state !== 'running') return;
+  lastOverflowChimeMs = nowMs;
+
+  const now = ctx.currentTime;
+  const tones = [740, 587.33]; // F#5 -> D5 caution cadence
+
+  tones.forEach((freq, idx) => {
+    const start = now + idx * 0.13;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, start);
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(0.055, start + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.18);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.2);
+  });
+}

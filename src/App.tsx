@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FleetDrawer } from './components/FleetDrawer';
+import { GameOverModal } from './components/GameOverModal';
 import { HubSelectorModal } from './components/HubSelectorModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MapCanvas } from './components/MapCanvas';
@@ -7,6 +8,7 @@ import { OpsDispatchModal } from './components/OpsDispatchModal';
 import { OpsManualModal } from './components/OpsManualModal';
 import { SplitFlapBar } from './components/SplitFlapBar';
 import { TutorialRibbon } from './components/TutorialRibbon';
+import { loadRushBestRecord, saveRushBestRecord } from './sim/catalog';
 import {
   acquireAircraftAction,
   assignAircraftToRouteAction,
@@ -28,14 +30,17 @@ import {
 import {
   playCabinChime,
   playFlapClack,
+  playOverflowWarningChime,
   playRadarPing,
   setAudioMuted,
   unlockAudio,
 } from './sim/sound';
 import type {
+  GameMode,
   GameState,
   MaintenancePolicy,
   OpsResolutionChoice,
+  RushBestRecord,
   Selection,
   ServiceTier,
   SimSpeed,
@@ -69,6 +74,9 @@ export default function App() {
   const [tutorial, setTutorial] = useState<TutorialProgress>(() =>
     createInitialTutorial()
   );
+  const [rushBaseline, setRushBaseline] = useState<RushBestRecord | null>(() =>
+    loadRushBestRecord()
+  );
 
   const stateRef = useRef<GameState>(state);
   useEffect(() => {
@@ -79,6 +87,7 @@ export default function App() {
   const dayAccumRef = useRef(0);
   const prevMonthRef = useRef(state.month);
   const prevEventIdRef = useRef<number | null>(null);
+  const recordedGameOverRef = useRef(false);
 
   // Unlock Web Audio cleanly on first pointer/touch gesture (iOS Safari requirement)
   useEffect(() => {
@@ -109,9 +118,46 @@ export default function App() {
     }
   }, [state.activeEvent]);
 
-  // Smooth continuous simulation clock (auto-pauses during live Operations Dispatch alerts)
+  // Rush mode: subtle throttled warning chime when any airport enters critical overflow (>75%)
   useEffect(() => {
-    if (!state.started || state.speed === 0 || state.activeEvent !== null) return;
+    if (!state.started || state.gameMode !== 'rush' || state.gameOver !== null) {
+      return;
+    }
+    const hasCritical = Object.values(state.airports).some(
+      (ap) => ap.overflowTimer > 75
+    );
+    if (hasCritical) {
+      playOverflowWarningChime();
+    }
+  }, [state.started, state.gameMode, state.gameOver, state.airports]);
+
+  // Persist Rush personal best score to localStorage once when a Rush run ends
+  useEffect(() => {
+    if (!state.gameOver) {
+      recordedGameOverRef.current = false;
+      return;
+    }
+    if (recordedGameOverRef.current) return;
+    recordedGameOverRef.current = true;
+    playRadarPing();
+    if (state.gameMode === 'rush') {
+      saveRushBestRecord(
+        state.gameOver.daysOperated,
+        state.gameOver.totalPassengers
+      );
+    }
+  }, [state.gameOver, state.gameMode]);
+
+  // Smooth continuous simulation clock (auto-pauses during live Operations Dispatch alerts or Game Over)
+  useEffect(() => {
+    if (
+      !state.started ||
+      state.speed === 0 ||
+      state.activeEvent !== null ||
+      state.gameOver !== null
+    ) {
+      return;
+    }
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -127,7 +173,7 @@ export default function App() {
         setState((prev) => {
           let next = prev;
           for (let i = 0; i < steps; i++) {
-            if (next.activeEvent) break;
+            if (next.activeEvent || next.gameOver) break;
             next = stepOneDay(next);
           }
           return next;
@@ -139,11 +185,13 @@ export default function App() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [state.started, state.speed, state.activeEvent]);
+  }, [state.started, state.speed, state.activeEvent, state.gameOver]);
 
   const handleSetSpeed = useCallback((speed: SimSpeed) => {
     if (speed > 0) lastSpeedRef.current = speed;
-    setState((prev) => (prev.activeEvent ? prev : { ...prev, speed }));
+    setState((prev) =>
+      prev.activeEvent || prev.gameOver ? prev : { ...prev, speed }
+    );
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -177,7 +225,7 @@ export default function App() {
         setFocusedAircraftId(null);
         return;
       }
-      if (state.activeEvent) return;
+      if (state.activeEvent || state.gameOver) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -198,7 +246,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.started, state.activeEvent, manualOpen, handleSetSpeed]);
+  }, [state.started, state.activeEvent, state.gameOver, manualOpen, handleSetSpeed]);
 
   // Auto-hide toast notice after 6.5s
   const latestNotice = state.notices[state.notices.length - 1];
@@ -225,18 +273,67 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [allTutorialDone, tutorial.dismissed]);
 
-  const handleSelectHub = (hubCode: string, airlineName: string) => {
+  const handleSelectHub = (
+    hubCode: string,
+    airlineName: string,
+    gameMode: GameMode
+  ) => {
     unlockAudio();
     dayAccumRef.current = 0;
-    const next = startGameWithHub(hubCode, airlineName);
+    recordedGameOverRef.current = false;
+    const next = startGameWithHub(hubCode, airlineName, gameMode);
     stateRef.current = next;
     prevMonthRef.current = next.month;
     setState(next);
     setHoveredHubCode(null);
     setSelection(null);
+    setFleetDrawerOpen(false);
+    setFocusedAircraftId(null);
+    setDismissedNoticeId(0);
     setTutorial(createInitialTutorial());
+    setRushBaseline(loadRushBestRecord());
     playCabinChime();
   };
+
+  const handlePlayAgain = useCallback(() => {
+    const cur = stateRef.current;
+    dayAccumRef.current = 0;
+    recordedGameOverRef.current = false;
+    const next = startGameWithHub(
+      cur.startingHubCode,
+      cur.airlineName,
+      cur.gameMode
+    );
+    stateRef.current = next;
+    prevMonthRef.current = next.month;
+    setState(next);
+    setSelection(null);
+    setFleetDrawerOpen(false);
+    setFocusedAircraftId(null);
+    setDismissedNoticeId(0);
+    setTutorial(createInitialTutorial());
+    setRushBaseline(loadRushBestRecord());
+    playCabinChime();
+  }, []);
+
+  const handleSwitchMode = useCallback(() => {
+    const cur = stateRef.current;
+    dayAccumRef.current = 0;
+    recordedGameOverRef.current = false;
+    const next = {
+      ...createPreStartState(cur.gameMode),
+      airlineName: cur.airlineName,
+    };
+    stateRef.current = next;
+    prevMonthRef.current = next.month;
+    setState(next);
+    setSelection(null);
+    setFleetDrawerOpen(false);
+    setFocusedAircraftId(null);
+    setDismissedNoticeId(0);
+    setTutorial(createInitialTutorial());
+    setRushBaseline(loadRushBestRecord());
+  }, []);
 
   const handleSelect = useCallback((sel: Selection) => {
     setSelection(sel);
@@ -458,7 +555,7 @@ export default function App() {
         onSetSpeed={handleSetSpeed}
       />
 
-      {state.started && !state.activeEvent ? (
+      {state.started && !state.activeEvent && !state.gameOver ? (
         <TutorialRibbon
           progress={tutorial}
           onDismiss={() => setTutorial((prev) => ({ ...prev, dismissed: true }))}
@@ -481,6 +578,8 @@ export default function App() {
 
       {!state.started ? (
         <HubSelectorModal
+          initialMode={state.gameMode}
+          initialAirlineName={state.airlineName}
           onSelectHub={handleSelectHub}
           onHoverHub={setHoveredHubCode}
         />
@@ -488,6 +587,7 @@ export default function App() {
 
       {state.started &&
       !state.activeEvent &&
+      !state.gameOver &&
       latestNotice &&
       latestNotice.id > dismissedNoticeId ? (
         <div
@@ -554,10 +654,42 @@ export default function App() {
         />
       ) : null}
 
-      {state.started && state.activeEvent ? (
+      {state.started && state.activeEvent && !state.gameOver ? (
         <OpsDispatchModal
           event={state.activeEvent}
           onResolve={handleResolveOpsEvent}
+        />
+      ) : null}
+
+      {state.started && state.gameOver ? (
+        <GameOverModal
+          gameMode={state.gameMode}
+          airlineName={state.airlineName}
+          gameOver={state.gameOver}
+          rushBest={
+            state.gameMode === 'rush'
+              ? {
+                  bestDays: Math.max(
+                    rushBaseline?.bestDays ?? 0,
+                    state.gameOver.daysOperated
+                  ),
+                  bestPassengers: Math.max(
+                    rushBaseline?.bestPassengers ?? 0,
+                    state.gameOver.totalPassengers
+                  ),
+                }
+              : null
+          }
+          isNewBestDays={
+            state.gameMode === 'rush' &&
+            state.gameOver.daysOperated > (rushBaseline?.bestDays ?? 0)
+          }
+          isNewBestPassengers={
+            state.gameMode === 'rush' &&
+            state.gameOver.totalPassengers > (rushBaseline?.bestPassengers ?? 0)
+          }
+          onPlayAgain={handlePlayAgain}
+          onSwitchMode={handleSwitchMode}
         />
       ) : null}
 

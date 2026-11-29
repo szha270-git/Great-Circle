@@ -1,10 +1,21 @@
 import { useState } from 'react';
-import { AIRPORTS_BY_CODE, STARTER_HUB_CODES, formatPopCompact } from '../sim/catalog';
+import {
+  AIRPORTS_BY_CODE,
+  GAME_MODE_CONFIG,
+  STARTER_HUB_CODES,
+  formatPopCompact,
+  loadRushBestRecord,
+} from '../sim/catalog';
+import type { GameMode } from '../types/game';
 
 interface HubSelectorModalProps {
-  onSelectHub: (hubCode: string, airlineName: string) => void;
+  initialMode?: GameMode;
+  initialAirlineName?: string;
+  onSelectHub: (hubCode: string, airlineName: string, gameMode: GameMode) => void;
   onHoverHub: (hubCode: string | null) => void;
 }
+
+const MODES: GameMode[] = ['executive', 'rush', 'sandbox'];
 
 const HUB_NOTES: Record<string, string> = {
   BNE: 'Fast-growing Sunbelt gateway (+2.1%/yr). Direct reach to Sydney, Melbourne, Cairns & the Tasman.',
@@ -14,10 +25,15 @@ const HUB_NOTES: Record<string, string> = {
 };
 
 export function HubSelectorModal({
+  initialMode = 'executive',
+  initialAirlineName = 'Southern Cross',
   onSelectHub,
   onHoverHub,
 }: HubSelectorModalProps) {
-  const [airlineName, setAirlineName] = useState('Southern Cross');
+  const [airlineName, setAirlineName] = useState(initialAirlineName);
+  const [gameMode, setGameMode] = useState<GameMode>(initialMode);
+  const rushBest = loadRushBestRecord();
+  const modeCfg = GAME_MODE_CONFIG[gameMode];
 
   return (
     <div
@@ -54,6 +70,54 @@ export function HubSelectorModal({
             />
           </div>
 
+          <div className="mode-selector-block">
+            <div className="section-label">Game Mode</div>
+            <div className="segmented mode-segmented" role="radiogroup" aria-label="Game mode">
+              {MODES.map((m) => {
+                const cfg = GAME_MODE_CONFIG[m];
+                const isSelected = gameMode === m;
+                return (
+                  <button
+                    key={m}
+                    id={`mode-${m}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`seg-btn mode-seg-btn ${isSelected ? 'active' : ''}`}
+                    onClick={() => setGameMode(m)}
+                  >
+                    <span>{cfg.label}</span>
+                    <small>
+                      {m === 'executive'
+                        ? 'Strategic'
+                        : m === 'rush'
+                        ? 'Arcade'
+                        : '$250M Free'}
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mode-description" data-testid="mode-description">
+              {modeCfg.tagline}
+            </p>
+            {gameMode === 'rush' ? (
+              <div className="rush-best-pill mono" data-testid="rush-best-pill">
+                {rushBest ? (
+                  <>
+                    <span>RUSH BEST:</span>
+                    <strong>
+                      {rushBest.bestDays} {rushBest.bestDays === 1 ? 'day' : 'days'} ·{' '}
+                      {rushBest.bestPassengers.toLocaleString()} pax
+                    </strong>
+                  </>
+                ) : (
+                  <span>RUSH BEST: No record yet — survive the escalating terminal rush</span>
+                )}
+              </div>
+            ) : null}
+          </div>
+
           <div className="section-label">Select Starting Hub</div>
           <div className="hub-grid">
             {STARTER_HUB_CODES.map((code) => {
@@ -64,7 +128,7 @@ export function HubSelectorModal({
                   id={`choose-hub-${code}`}
                   type="button"
                   className="hub-option"
-                  onClick={() => onSelectHub(code, airlineName)}
+                  onClick={() => onSelectHub(code, airlineName, gameMode)}
                   onMouseEnter={() => onHoverHub(code)}
                   onMouseLeave={() => onHoverHub(null)}
                 >
@@ -85,7 +149,11 @@ export function HubSelectorModal({
 
           <div className="start-footer">
             <span>
-              <strong>Starting Allocation:</strong> $15.0M cash · 1× ATR-72 &amp; 1× E190-E2
+              <strong>Starting Allocation:</strong>{' '}
+              {gameMode === 'sandbox'
+                ? '$250M unlimited capital'
+                : '$15.0M cash'}{' '}
+              · 1× ATR-72 &amp; 1× E190-E2
             </span>
             <span className="mono">DRAG BETWEEN CITIES TO OPEN ROUTES</span>
           </div>

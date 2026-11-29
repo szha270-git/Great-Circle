@@ -1327,8 +1327,9 @@ button:disabled {
   }
   .brand-plate {
     padding-right: 8px;
-    gap: 0;
+    gap: 6px;
   }
+  .brand-copy,
   .brand-title {
     display: none;
   }
@@ -2272,4 +2273,190 @@ button:disabled {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink-subtle);
+}
+
+/* Game Mode Badge (Split-Flap Top Bar) */
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mode-badge.mode-executive {
+  background: rgba(240, 188, 104, 0.14);
+  color: var(--flap-amber);
+  border: 1px solid rgba(240, 188, 104, 0.36);
+}
+
+.mode-badge.mode-rush {
+  background: rgba(240, 136, 112, 0.2);
+  color: var(--flap-coral);
+  border: 1px solid rgba(240, 136, 112, 0.45);
+}
+
+.mode-badge.mode-sandbox {
+  background: rgba(127, 212, 164, 0.16);
+  color: var(--flap-sage);
+  border: 1px solid rgba(127, 212, 164, 0.38);
+}
+
+/* Start Screen 3-Mode Selector */
+.mode-selector-block {
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mode-segmented .mode-seg-btn {
+  padding: 8px 6px;
+}
+
+.mode-description {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.rush-best-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(196, 83, 53, 0.08);
+  border: 1px solid rgba(196, 83, 53, 0.28);
+  font-size: 11px;
+  color: #8c321b;
+}
+
+.rush-best-pill strong {
+  color: var(--ink);
+}
+
+/* End-of-Run / Game Over Archival Summary Modal */
+.gameover-card {
+  width: 480px;
+  max-width: 100%;
+  max-height: min(90dvh, 720px);
+  background: var(--paper-surface);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 26px 64px rgba(15, 17, 20, 0.44);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: fadeSlideDownTut 180ms ease;
+}
+
+.gameover-header {
+  padding: 18px 20px 15px;
+  background: var(--board-chassis);
+  color: var(--flap-text);
+  border-bottom: 2px solid var(--crimson);
+}
+
+.gameover-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  color: var(--flap-text);
+  line-height: 1.2;
+}
+
+.gameover-detail {
+  margin: 7px 0 0;
+  font-size: 12.5px;
+  line-height: 1.44;
+  color: #c7cdd3;
+}
+
+.gameover-best-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(127, 212, 164, 0.2);
+  color: var(--flap-sage);
+  border: 1px solid rgba(127, 212, 164, 0.48);
+}
+
+.gameover-body {
+  padding: 16px 20px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.gameover-airline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--paper-border);
+}
+
+.stat-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.stat-label-row .stat-label {
+  margin-bottom: 0;
+}
+
+.neg-text {
+  color: var(--crimson);
+}
+
+.gameover-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.gameover-btn {
+  justify-content: center;
+  padding: 10px 12px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 680px) {
+  .mode-badge {
+    padding: 2px 5px;
+    font-size: 8.5px;
+  }
+  .gameover-header {
+    padding: 14px 16px 12px;
+  }
+  .gameover-body {
+    padding: 14px 16px 16px;
+  }
+  .gameover-title {
+    font-size: 18px;
+  }
+  .gameover-actions {
+    grid-template-columns: 1fr;
+  }
 }

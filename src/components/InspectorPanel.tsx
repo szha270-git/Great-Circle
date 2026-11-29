@@ -163,7 +163,15 @@ export function InspectorPanel({
                   style={{ width: `${pressurePct}%` }}
                 />
               </div>
-              {pressureTone === 'crimson' ? (
+              {state.gameMode === 'rush' && ap.overflowTimer > 0 ? (
+                <div className="callout-box crimson">
+                  <strong>
+                    Rush Gridlock Countdown ({Math.round(ap.overflowTimer)}%):
+                  </strong>{' '}
+                  Terminal overflow in progress — add seats or slots before the ring
+                  reaches 100%!
+                </div>
+              ) : pressureTone === 'crimson' ? (
                 <div className="callout-box crimson">
                   <strong>Overcrowded!</strong> Dragging down reputation and incurring{' '}
                   <span className="mono">{formatMoneyCompact(ap.dailyDelayPenalty)}/day</span>{' '}
