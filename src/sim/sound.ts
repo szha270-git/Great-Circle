@@ -151,3 +151,77 @@ export function playOverflowWarningChime(): void {
     osc.stop(start + 0.2);
   });
 }
+
+/**
+ * Bright three-note archival chime when an achievement unlocks.
+ */
+export function playAchievementChime(): void {
+  if (isMuted) return;
+  const ctx = ensureContext();
+  if (!ctx || ctx.state !== 'running') return;
+
+  const now = ctx.currentTime;
+  const notes = [523.25, 659.25, 783.99]; // C5 -> E5 -> G5
+
+  notes.forEach((freq, idx) => {
+    const start = now + idx * 0.085;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(0.065, start + 0.016);
+    gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.34);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.36);
+  });
+}
+
+/**
+ * Tactile brass crank clack followed by capsule reveal chime for the Logbook Dispenser.
+ */
+export function playDispenserTurn(): void {
+  if (isMuted) return;
+  const ctx = ensureContext();
+  if (!ctx || ctx.state !== 'running') return;
+
+  const now = ctx.currentTime;
+  // 3 rapid mechanical ratchet clicks
+  [0, 0.09, 0.19].forEach((offset, i) => {
+    const start = now + offset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220 + i * 35, start);
+    osc.frequency.exponentialRampToValueAtTime(75, start + 0.04);
+
+    gain.gain.setValueAtTime(0.085, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.05);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.055);
+  });
+
+  // Warm bell chime on capsule drop
+  const bellStart = now + 0.34;
+  const bell = ctx.createOscillator();
+  const bellGain = ctx.createGain();
+  bell.type = 'sine';
+  bell.frequency.setValueAtTime(880, bellStart);
+  bell.frequency.exponentialRampToValueAtTime(1046.5, bellStart + 0.08);
+  bellGain.gain.setValueAtTime(0.0001, bellStart);
+  bellGain.gain.linearRampToValueAtTime(0.07, bellStart + 0.015);
+  bellGain.gain.exponentialRampToValueAtTime(0.0008, bellStart + 0.42);
+  bell.connect(bellGain);
+  bellGain.connect(ctx.destination);
+  bell.start(bellStart);
+  bell.stop(bellStart + 0.45);
+}

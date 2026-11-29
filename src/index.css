@@ -2460,3 +2460,710 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+/* Full-Map ANZ Hub Selector (Australia / New Zealand Tabs) */
+.hub-selector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.country-tabs {
+  display: inline-flex;
+  background: var(--paper-land);
+  border: 1px solid var(--paper-border-strong);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.country-tab-btn {
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.country-tab-btn.active {
+  background: var(--ink);
+  color: var(--paper-bg);
+}
+
+.hub-grid-scroll {
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.hub-option-compact {
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.hub-city-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hub-option-region {
+  font-size: 10.5px;
+  color: var(--ink-subtle);
+  line-height: 1.2;
+}
+
+/* Split-Flap Bar Logbook Icon Button & Pinned Stamp */
+.brand-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.brand-sub-row .brand-sub {
+  margin-top: 0;
+}
+
+.pinned-stamp-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--paper-bg);
+  flex-shrink: 0;
+}
+
+.logbook-icon-btn {
+  position: relative;
+}
+
+.logbook-badge-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--flap-amber);
+  border: 1.5px solid var(--board-chassis);
+}
+
+/* Non-Blocking Archival Achievement Toast */
+.achievement-toast {
+  position: fixed;
+  top: 72px;
+  right: 16px;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  max-width: min(350px, calc(100vw - 24px));
+  border-radius: var(--radius-md);
+  background: var(--paper-surface);
+  border: 1.5px solid var(--brass);
+  box-shadow: 0 12px 28px rgba(30, 34, 38, 0.2);
+  animation: slideInRight 200ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.achievement-toast-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+}
+
+.achievement-toast-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--board-chassis);
+  color: var(--flap-amber);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.achievement-toast-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.achievement-toast-copy strong {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--brass);
+}
+
+.achievement-toast-copy span {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Flight Logbook Modal */
+.logbook-sheet {
+  width: 660px;
+  max-width: 100%;
+  max-height: min(88dvh, 780px);
+  background: var(--paper-surface);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 26px 64px rgba(15, 17, 20, 0.38);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: fadeSlideDownTut 180ms ease;
+}
+
+.logbook-header {
+  align-items: center;
+}
+
+.logbook-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.token-balance-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #252a30;
+  border: 1px solid rgba(215, 174, 87, 0.52);
+  color: var(--flap-amber);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.token-balance-pill small {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--flap-text);
+  opacity: 0.8;
+}
+
+.token-coin {
+  font-size: 13px;
+}
+
+.logbook-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-bottom: 1px solid var(--paper-border);
+  background: var(--paper-bg);
+}
+
+.logbook-tabs .drawer-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 6px;
+  font-size: 10.5px;
+}
+
+.tab-pip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--brass);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.logbook-body {
+  padding: 15px 18px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+/* Achievements Shelf */
+.achievement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.achievement-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.achievement-card.unlocked {
+  border-color: rgba(54, 122, 88, 0.45);
+  background: #f5fbf7;
+}
+
+.achievement-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.achievement-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ach-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px dashed var(--paper-border-strong);
+  color: var(--ink-subtle);
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ach-check.done {
+  border-style: solid;
+  border-color: rgba(54, 122, 88, 0.5);
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.achievement-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ach-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ach-progress-text {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.meter-fill.sage {
+  background: var(--sage);
+}
+
+/* Tactile Brass-and-Paper Gacha Dispenser */
+.dispenser-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dispenser-machine-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border-strong);
+}
+
+.dispenser-visual {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dispenser-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.dispenser-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.dispenser-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-bottom: 10px;
+}
+
+.dispenser-pull-btn {
+  padding: 10px 14px;
+}
+
+@keyframes crankSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  55% {
+    transform: rotate(210deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.crank-handle.spinning {
+  animation: crankSpin 460ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes capsuleJostle {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  25% {
+    transform: translate(-2px, -3px);
+  }
+  55% {
+    transform: translate(2.5px, -2px);
+  }
+  80% {
+    transform: translate(-1.5px, 1px);
+  }
+}
+
+.capsule-jostle {
+  animation: capsuleJostle 420ms ease-in-out;
+}
+
+.pull-reveal-card {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: #fff;
+  border: 1.5px solid var(--brass);
+  box-shadow: 0 10px 26px rgba(30, 34, 38, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: fadeSlideDownTut 220ms ease;
+}
+
+.pull-reveal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pull-reveal-body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.pull-reveal-art {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+}
+
+.pull-reveal-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.pull-reveal-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+
+/* Collection Shelves: City Stamps & Aircraft Blueprints */
+.collection-shelves {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.collection-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collection-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stamp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.stamp-tile {
+  position: relative;
+  padding: 10px 6px 8px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.stamp-tile.owned:hover {
+  border-color: var(--ink);
+  background: #fff;
+}
+
+.stamp-tile.selected {
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(30, 34, 38, 0.08);
+}
+
+.stamp-tile.locked {
+  opacity: 0.62;
+  background: #f4f1e8;
+}
+
+.stamp-pin-tag {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--teal);
+  color: #fff;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.stamp-tile-city {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.15;
+}
+
+.stamp-tile-motif {
+  font-size: 9.5px;
+  color: var(--ink-subtle);
+  line-height: 1.2;
+}
+
+.stamp-customizer {
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.stamp-customizer-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.btn-outline.active-pin,
+.btn-outline.active-pin:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper-bg);
+  border-color: var(--ink);
+}
+
+.ink-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ink-swatch-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ink-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--paper-border-strong);
+  background: var(--paper-surface);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.ink-btn.active {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper-bg);
+}
+
+.ink-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.blueprint-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.blueprint-card {
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.blueprint-card.equipped {
+  border: 1.5px solid var(--teal);
+  background: #fff;
+}
+
+.blueprint-card.locked {
+  opacity: 0.72;
+}
+
+.blueprint-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.blueprint-art-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 6px;
+  background: #f5f2e8;
+  border: 1px dashed var(--paper-border-strong);
+  overflow: hidden;
+}
+
+.blueprint-svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.blueprint-specs {
+  font-size: 9.5px;
+  color: var(--ink-subtle);
+  letter-spacing: 0.04em;
+}
+
+.fleet-livery-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: #fff;
+  border: 1px solid var(--teal);
+}
+
+.fleet-livery-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 680px) {
+  .hub-grid-scroll {
+    max-height: 235px;
+  }
+  .dispenser-machine-card,
+  .pull-reveal-body {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
+  .dispenser-meta {
+    justify-content: center;
+  }
+  .stamp-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .blueprint-grid {
+    grid-template-columns: 1fr;
+  }
+  .logbook-sheet {
+    max-height: 90dvh;
+  }
+  .logbook-body {
+    padding: 12px 13px 16px;
+  }
+  .achievement-toast {
+    top: auto;
+    bottom: 66px;
+    right: 8px;
+    left: 8px;
+    max-width: none;
+  }
+}

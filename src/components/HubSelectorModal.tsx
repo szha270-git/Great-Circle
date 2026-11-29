@@ -1,39 +1,58 @@
 import { useState } from 'react';
 import {
-  AIRPORTS_BY_CODE,
+  AIRPORTS,
   GAME_MODE_CONFIG,
-  STARTER_HUB_CODES,
   formatPopCompact,
   loadRushBestRecord,
 } from '../sim/catalog';
-import type { GameMode } from '../types/game';
+import type { LogbookState } from '../sim/logbook';
+import type { AirportSpec, CountryCode, GameMode } from '../types/game';
+import { CityStampSvg } from './CollectibleArtwork';
 
 interface HubSelectorModalProps {
   initialMode?: GameMode;
   initialAirlineName?: string;
+  logbook: LogbookState;
   onSelectHub: (hubCode: string, airlineName: string, gameMode: GameMode) => void;
   onHoverHub: (hubCode: string | null) => void;
 }
 
 const MODES: GameMode[] = ['executive', 'rush', 'sandbox'];
 
-const HUB_NOTES: Record<string, string> = {
-  BNE: 'Fast-growing Sunbelt gateway (+2.1%/yr). Direct reach to Sydney, Melbourne, Cairns & the Tasman.',
-  SYD: 'Australia’s premier business hub. Anchors the Golden Triangle and trans-Tasman flagship demand.',
-  MEL: 'Surging southern metropolis (+1.9%/yr). Strong links to Sydney, Adelaide, Hobart & New Zealand.',
-  AKL: 'New Zealand’s Pacific gateway. Command domestic NZ feeders plus high-yield Tasman trunk arcs.',
-};
+function getDemandTier(ap: AirportSpec): {
+  label: string;
+  tone: 'teal' | 'neutral' | 'amber';
+} {
+  if (ap.basePopulation >= 1_700_000) {
+    return { label: 'Major Hub', tone: 'teal' };
+  }
+  if (ap.basePopulation >= 400_000) {
+    return { label: 'Mid-Tier Base', tone: 'neutral' };
+  }
+  return { label: 'Regional Challenge', tone: 'amber' };
+}
+
+const AU_AIRPORTS = AIRPORTS.filter((a) => a.country === 'AU');
+const NZ_AIRPORTS = AIRPORTS.filter((a) => a.country === 'NZ');
 
 export function HubSelectorModal({
   initialMode = 'executive',
   initialAirlineName = 'Southern Cross',
+  logbook,
   onSelectHub,
   onHoverHub,
 }: HubSelectorModalProps) {
   const [airlineName, setAirlineName] = useState(initialAirlineName);
   const [gameMode, setGameMode] = useState<GameMode>(initialMode);
+  const [countryTab, setCountryTab] = useState<CountryCode>('AU');
   const rushBest = loadRushBestRecord();
   const modeCfg = GAME_MODE_CONFIG[gameMode];
+
+  const visibleAirports = countryTab === 'AU' ? AU_AIRPORTS : NZ_AIRPORTS;
+  const pinnedStampId = logbook.pinnedStampId;
+  const pinnedFinish = pinnedStampId
+    ? logbook.unlockedStamps[pinnedStampId] ?? 'charcoal'
+    : 'charcoal';
 
   return (
     <div
@@ -49,15 +68,22 @@ export function HubSelectorModal({
           </div>
           <h2 id="hub-dialog-title">Launch Your ANZ Airline</h2>
           <p>
-            Build a resilient trans-Tasman network as real city populations compound each month.
+            Choose any Australian or New Zealand airport as your starting base.
             Balance frequency, belly cargo, fuel cycles, maintenance policy, and rival competition.
           </p>
         </div>
 
         <div className="start-body">
           <div className="airline-name-row">
-            <label htmlFor="airline-name-input" className="section-label" style={{ marginBottom: 0 }}>
-              Airline Name
+            <label
+              htmlFor="airline-name-input"
+              className="section-label"
+              style={{ marginBottom: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              {pinnedStampId ? (
+                <CityStampSvg stampId={pinnedStampId} finish={pinnedFinish} size={24} />
+              ) : null}
+              <span>Airline Name</span>
             </label>
             <input
               id="airline-name-input"
@@ -118,30 +144,66 @@ export function HubSelectorModal({
             ) : null}
           </div>
 
-          <div className="section-label">Select Starting Hub</div>
-          <div className="hub-grid">
-            {STARTER_HUB_CODES.map((code) => {
-              const ap = AIRPORTS_BY_CODE[code];
+          <div className="hub-selector-header">
+            <div className="section-label" style={{ marginBottom: 0 }}>
+              Select Starting Base ({AIRPORTS.length} ANZ Airports)
+            </div>
+            <div className="country-tabs" role="tablist" aria-label="Airport country filter">
+              <button
+                id="hub-tab-AU"
+                type="button"
+                role="tab"
+                aria-selected={countryTab === 'AU'}
+                className={`country-tab-btn ${countryTab === 'AU' ? 'active' : ''}`}
+                onClick={() => setCountryTab('AU')}
+              >
+                Australia ({AU_AIRPORTS.length})
+              </button>
+              <button
+                id="hub-tab-NZ"
+                type="button"
+                role="tab"
+                aria-selected={countryTab === 'NZ'}
+                className={`country-tab-btn ${countryTab === 'NZ' ? 'active' : ''}`}
+                onClick={() => setCountryTab('NZ')}
+              >
+                New Zealand ({NZ_AIRPORTS.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="hub-grid hub-grid-scroll">
+            {visibleAirports.map((ap) => {
+              const tier = getDemandTier(ap);
+              const startSlots = Math.max(ap.initialGateSlots, 8);
               return (
                 <button
-                  key={code}
-                  id={`choose-hub-${code}`}
+                  key={ap.code}
+                  id={`choose-hub-${ap.code}`}
                   type="button"
-                  className="hub-option"
-                  onClick={() => onSelectHub(code, airlineName, gameMode)}
-                  onMouseEnter={() => onHoverHub(code)}
+                  className="hub-option hub-option-compact"
+                  onClick={() => onSelectHub(ap.code, airlineName, gameMode)}
+                  onMouseEnter={() => onHoverHub(ap.code)}
                   onMouseLeave={() => onHoverHub(null)}
                 >
                   <div className="hub-option-head">
-                    <span className="hub-option-city">{ap.name}</span>
-                    <span className="iata-pill hub">{ap.code}</span>
+                    <div className="hub-city-meta">
+                      <span className="iata-pill hub">{ap.code}</span>
+                      <div>
+                        <div className="hub-option-city">{ap.name}</div>
+                        <div className="hub-option-region">{ap.region}</div>
+                      </div>
+                    </div>
+                    <span className={`badge ${tier.tone}`}>{tier.label}</span>
                   </div>
                   <div className="hub-option-stats">
                     <span>Pop {formatPopCompact(ap.basePopulation)}</span>
                     <span>+{(ap.annualGrowthRate * 100).toFixed(1)}%/yr</span>
-                    <span>{ap.initialGateSlots} slots</span>
+                    <span>{startSlots} slots</span>
+                    {ap.runwayLengthM < 2250 ? (
+                      <span>{ap.runwayLengthM.toLocaleString()}m rwy</span>
+                    ) : null}
                   </div>
-                  <div className="hub-option-note">{HUB_NOTES[code]}</div>
                 </button>
               );
             })}

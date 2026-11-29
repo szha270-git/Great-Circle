@@ -3,12 +3,25 @@ import { FleetDrawer } from './components/FleetDrawer';
 import { GameOverModal } from './components/GameOverModal';
 import { HubSelectorModal } from './components/HubSelectorModal';
 import { InspectorPanel } from './components/InspectorPanel';
+import { LogbookModal } from './components/LogbookModal';
+import type { LogbookTab } from './components/LogbookModal';
 import { MapCanvas } from './components/MapCanvas';
 import { OpsDispatchModal } from './components/OpsDispatchModal';
 import { OpsManualModal } from './components/OpsManualModal';
 import { SplitFlapBar } from './components/SplitFlapBar';
 import { TutorialRibbon } from './components/TutorialRibbon';
 import { loadRushBestRecord, saveRushBestRecord } from './sim/catalog';
+import {
+  evaluateLogbookAchievements,
+  loadLogbook,
+  pullGachaCapsule,
+  saveLogbook,
+} from './sim/logbook';
+import type {
+  GachaPullResult,
+  LogbookState,
+  StampInkFinish,
+} from './sim/logbook';
 import {
   acquireAircraftAction,
   assignAircraftToRouteAction,
@@ -28,6 +41,7 @@ import {
   upgradeHubAction,
 } from './sim/simulation';
 import {
+  playAchievementChime,
   playCabinChime,
   playFlapClack,
   playOverflowWarningChime,
@@ -49,6 +63,13 @@ import type {
 
 const BASE_SECONDS_PER_DAY = 1.65;
 
+interface AchievementToast {
+  id: number;
+  title: string;
+  rewardTokens: number;
+  extraCount: number;
+}
+
 function createInitialTutorial(): TutorialProgress {
   return {
     dismissed: false,
@@ -63,6 +84,8 @@ export default function App() {
   const [state, setState] = useState<GameState>(() => createPreStartState());
   const [selection, setSelection] = useState<Selection>(null);
   const [fleetDrawerOpen, setFleetDrawerOpen] = useState(false);
+  const [logbookOpen, setLogbookOpen] = useState(false);
+  const [logbookTab, setLogbookTab] = useState<LogbookTab>('achievements');
   const [manualOpen, setManualOpen] = useState(false);
   const [showRivals, setShowRivals] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -77,17 +100,63 @@ export default function App() {
   const [rushBaseline, setRushBaseline] = useState<RushBestRecord | null>(() =>
     loadRushBestRecord()
   );
+  const [logbook, setLogbook] = useState<LogbookState>(() => loadLogbook());
+  const [achievementToast, setAchievementToast] = useState<AchievementToast | null>(
+    null
+  );
 
   const stateRef = useRef<GameState>(state);
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
 
+  const logbookRef = useRef<LogbookState>(logbook);
+  useEffect(() => {
+    logbookRef.current = logbook;
+  }, [logbook]);
+
   const lastSpeedRef = useRef<SimSpeed>(1);
   const dayAccumRef = useRef(0);
   const prevMonthRef = useRef(state.month);
   const prevEventIdRef = useRef<number | null>(null);
   const recordedGameOverRef = useRef(false);
+  const achToastSeqRef = useRef(0);
+
+  const syncAchievementsForState = useCallback((nextState: GameState) => {
+    if (!nextState.started) return;
+    const { nextLogbook, newlyUnlocked } = evaluateLogbookAchievements(
+      logbookRef.current,
+      nextState
+    );
+    if (newlyUnlocked.length > 0) {
+      logbookRef.current = nextLogbook;
+      saveLogbook(nextLogbook);
+      setLogbook(nextLogbook);
+      playAchievementChime();
+      const totalTokens = newlyUnlocked.reduce(
+        (sum, item) => sum + item.rewardTokens,
+        0
+      );
+      achToastSeqRef.current += 1;
+      setAchievementToast({
+        id: achToastSeqRef.current,
+        title: newlyUnlocked[0].title,
+        rewardTokens: totalTokens,
+        extraCount: newlyUnlocked.length - 1,
+      });
+    }
+  }, []);
+
+  // Auto-hide achievement toast after 5.5s
+  useEffect(() => {
+    if (!achievementToast) return;
+    const t = window.setTimeout(() => {
+      setAchievementToast((cur) =>
+        cur?.id === achievementToast.id ? null : cur
+      );
+    }, 5500);
+    return () => window.clearTimeout(t);
+  }, [achievementToast]);
 
   // Unlock Web Audio cleanly on first pointer/touch gesture (iOS Safari requirement)
   useEffect(() => {
@@ -170,14 +239,14 @@ export default function App() {
       if (dayAccumRef.current >= 1) {
         const steps = Math.min(4, Math.floor(dayAccumRef.current));
         dayAccumRef.current -= steps;
-        setState((prev) => {
-          let next = prev;
-          for (let i = 0; i < steps; i++) {
-            if (next.activeEvent || next.gameOver) break;
-            next = stepOneDay(next);
-          }
-          return next;
-        });
+        let next = stateRef.current;
+        for (let i = 0; i < steps; i++) {
+          if (next.activeEvent || next.gameOver) break;
+          next = stepOneDay(next);
+        }
+        stateRef.current = next;
+        setState(next);
+        syncAchievementsForState(next);
       }
 
       rafId = requestAnimationFrame(tick);
@@ -185,7 +254,13 @@ export default function App() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [state.started, state.speed, state.activeEvent, state.gameOver]);
+  }, [
+    state.started,
+    state.speed,
+    state.activeEvent,
+    state.gameOver,
+    syncAchievementsForState,
+  ]);
 
   const handleSetSpeed = useCallback((speed: SimSpeed) => {
     if (speed > 0) lastSpeedRef.current = speed;
@@ -203,6 +278,83 @@ export default function App() {
     });
   }, []);
 
+  const handleOpenLogbook = useCallback((tab?: LogbookTab) => {
+    unlockAudio();
+    if (tab) setLogbookTab(tab);
+    setLogbookOpen(true);
+    if (logbookRef.current.hasUnread) {
+      const updated = { ...logbookRef.current, hasUnread: false };
+      logbookRef.current = updated;
+      saveLogbook(updated);
+      setLogbook(updated);
+    }
+  }, []);
+
+  const handleToggleLogbook = useCallback(() => {
+    setLogbookOpen((wasOpen) => {
+      const nextOpen = !wasOpen;
+      if (nextOpen && logbookRef.current.hasUnread) {
+        const updated = { ...logbookRef.current, hasUnread: false };
+        logbookRef.current = updated;
+        saveLogbook(updated);
+        setLogbook(updated);
+      }
+      return nextOpen;
+    });
+  }, []);
+
+  const handlePullCapsule = useCallback((): GachaPullResult | null => {
+    const { nextLogbook, result } = pullGachaCapsule(logbookRef.current);
+    if (!result) return null;
+    logbookRef.current = nextLogbook;
+    saveLogbook(nextLogbook);
+    setLogbook(nextLogbook);
+    return result;
+  }, []);
+
+  const handleSetStampInk = useCallback(
+    (stampId: string, finish: StampInkFinish) => {
+      const cur = logbookRef.current;
+      if (!(stampId in cur.unlockedStamps)) return;
+      const updated: LogbookState = {
+        ...cur,
+        unlockedStamps: {
+          ...cur.unlockedStamps,
+          [stampId]: finish,
+        },
+      };
+      logbookRef.current = updated;
+      saveLogbook(updated);
+      setLogbook(updated);
+    },
+    []
+  );
+
+  const handleTogglePinStamp = useCallback((stampId: string) => {
+    const cur = logbookRef.current;
+    if (!(stampId in cur.unlockedStamps)) return;
+    const updated: LogbookState = {
+      ...cur,
+      pinnedStampId: cur.pinnedStampId === stampId ? null : stampId,
+    };
+    logbookRef.current = updated;
+    saveLogbook(updated);
+    setLogbook(updated);
+  }, []);
+
+  const handleToggleBlueprintLivery = useCallback((blueprintId: string) => {
+    const cur = logbookRef.current;
+    if (!cur.unlockedBlueprints.includes(blueprintId)) return;
+    const updated: LogbookState = {
+      ...cur,
+      activeBlueprintId:
+        cur.activeBlueprintId === blueprintId ? null : blueprintId,
+    };
+    logbookRef.current = updated;
+    saveLogbook(updated);
+    setLogbook(updated);
+  }, []);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -216,6 +368,10 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (logbookOpen) {
+          setLogbookOpen(false);
+          return;
+        }
         if (manualOpen) {
           setManualOpen(false);
           return;
@@ -246,7 +402,14 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.started, state.activeEvent, state.gameOver, manualOpen, handleSetSpeed]);
+  }, [
+    state.started,
+    state.activeEvent,
+    state.gameOver,
+    logbookOpen,
+    manualOpen,
+    handleSetSpeed,
+  ]);
 
   // Auto-hide toast notice after 6.5s
   const latestNotice = state.notices[state.notices.length - 1];
@@ -364,6 +527,7 @@ export default function App() {
       );
       stateRef.current = res.state;
       setState(res.state);
+      syncAchievementsForState(res.state);
       if (res.routeId) {
         setSelection({ type: 'route', id: res.routeId });
       }
@@ -374,25 +538,29 @@ export default function App() {
         );
       }
     },
-    [focusedAircraftId]
+    [focusedAircraftId, syncAchievementsForState]
   );
 
-  const handleSetServiceTier = useCallback((routeId: string, tier: ServiceTier) => {
-    if (!stateRef.current.started) return;
-    const prevRoute = stateRef.current.routes.find((r) => r.id === routeId);
-    const next = setRouteServiceTierAction(stateRef.current, routeId, tier);
-    stateRef.current = next;
-    setState(next);
-    if (prevRoute && prevRoute.serviceTier !== tier) {
-      setTutorial((t) => {
-        if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
-          playCabinChime();
-          return { ...t, step2ConfiguredServiceAndPlane: true };
-        }
-        return t;
-      });
-    }
-  }, []);
+  const handleSetServiceTier = useCallback(
+    (routeId: string, tier: ServiceTier) => {
+      if (!stateRef.current.started) return;
+      const prevRoute = stateRef.current.routes.find((r) => r.id === routeId);
+      const next = setRouteServiceTierAction(stateRef.current, routeId, tier);
+      stateRef.current = next;
+      setState(next);
+      syncAchievementsForState(next);
+      if (prevRoute && prevRoute.serviceTier !== tier) {
+        setTutorial((t) => {
+          if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
+            playCabinChime();
+            return { ...t, step2ConfiguredServiceAndPlane: true };
+          }
+          return t;
+        });
+      }
+    },
+    [syncAchievementsForState]
+  );
 
   const handleAssignAircraft = useCallback(
     (aircraftId: string, routeId: string) => {
@@ -400,6 +568,7 @@ export default function App() {
       const res = assignAircraftToRouteAction(stateRef.current, aircraftId, routeId, 1);
       stateRef.current = res.state;
       setState(res.state);
+      syncAchievementsForState(res.state);
       if (!res.error) {
         setTutorial((t) => {
           if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
@@ -410,7 +579,7 @@ export default function App() {
         });
       }
     },
-    []
+    [syncAchievementsForState]
   );
 
   const handleSetAircraftFrequency = useCallback(
@@ -424,6 +593,7 @@ export default function App() {
       );
       stateRef.current = res.state;
       setState(res.state);
+      syncAchievementsForState(res.state);
       if (!res.error) {
         setTutorial((t) => {
           if (t.step1OpenedRoute && !t.step2ConfiguredServiceAndPlane) {
@@ -434,7 +604,7 @@ export default function App() {
         });
       }
     },
-    []
+    [syncAchievementsForState]
   );
 
   const handleUnassignAircraft = useCallback(
@@ -462,21 +632,26 @@ export default function App() {
       const res = acquireAircraftAction(stateRef.current, specCode, mode);
       stateRef.current = res.state;
       setState(res.state);
+      syncAchievementsForState(res.state);
       if (res.aircraftId) {
         setFocusedAircraftId(res.aircraftId);
       }
     },
-    []
+    [syncAchievementsForState]
   );
 
-  const handleBuyUsedAircraft = useCallback((listingId: string) => {
-    const res = buyUsedAircraftAction(stateRef.current, listingId);
-    stateRef.current = res.state;
-    setState(res.state);
-    if (res.aircraftId) {
-      setFocusedAircraftId(res.aircraftId);
-    }
-  }, []);
+  const handleBuyUsedAircraft = useCallback(
+    (listingId: string) => {
+      const res = buyUsedAircraftAction(stateRef.current, listingId);
+      stateRef.current = res.state;
+      setState(res.state);
+      syncAchievementsForState(res.state);
+      if (res.aircraftId) {
+        setFocusedAircraftId(res.aircraftId);
+      }
+    },
+    [syncAchievementsForState]
+  );
 
   const handleSetMaintenancePolicy = useCallback((policy: MaintenancePolicy) => {
     setState((prev) => {
@@ -509,33 +684,41 @@ export default function App() {
     );
   }, []);
 
-  const handleUpgradeHub = useCallback((airportCode: string) => {
-    if (!stateRef.current.started) return;
-    const next = upgradeHubAction(stateRef.current, airportCode);
-    stateRef.current = next;
-    setState(next);
-    setTutorial((t) =>
-      t.step1OpenedRoute &&
-      t.step2ConfiguredServiceAndPlane &&
-      !t.step3CheckedBacklogOrSlots
-        ? { ...t, step3CheckedBacklogOrSlots: true }
-        : t
-    );
-  }, []);
+  const handleUpgradeHub = useCallback(
+    (airportCode: string) => {
+      if (!stateRef.current.started) return;
+      const next = upgradeHubAction(stateRef.current, airportCode);
+      stateRef.current = next;
+      setState(next);
+      syncAchievementsForState(next);
+      setTutorial((t) =>
+        t.step1OpenedRoute &&
+        t.step2ConfiguredServiceAndPlane &&
+        !t.step3CheckedBacklogOrSlots
+          ? { ...t, step3CheckedBacklogOrSlots: true }
+          : t
+      );
+    },
+    [syncAchievementsForState]
+  );
 
-  const handleResolveOpsEvent = useCallback((choice: OpsResolutionChoice) => {
-    if (!stateRef.current.started || !stateRef.current.activeEvent) return;
-    const next = resolveOpsEventAction(stateRef.current, choice);
-    stateRef.current = next;
-    setState(next);
-    setTutorial((t) => {
-      if (!t.step4HandledEvent) {
-        playCabinChime();
-        return { ...t, step4HandledEvent: true };
-      }
-      return t;
-    });
-  }, []);
+  const handleResolveOpsEvent = useCallback(
+    (choice: OpsResolutionChoice) => {
+      if (!stateRef.current.started || !stateRef.current.activeEvent) return;
+      const next = resolveOpsEventAction(stateRef.current, choice);
+      stateRef.current = next;
+      setState(next);
+      syncAchievementsForState(next);
+      setTutorial((t) => {
+        if (!t.step4HandledEvent) {
+          playCabinChime();
+          return { ...t, step4HandledEvent: true };
+        }
+        return t;
+      });
+    },
+    [syncAchievementsForState]
+  );
 
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
   const idleCount = state.fleet.filter(
@@ -546,10 +729,13 @@ export default function App() {
     <div className="app-shell">
       <SplitFlapBar
         state={state}
+        logbook={logbook}
         fleetDrawerOpen={fleetDrawerOpen}
+        logbookOpen={logbookOpen}
         manualOpen={manualOpen}
         muted={muted}
         onToggleFleetDrawer={() => setFleetDrawerOpen((v) => !v)}
+        onToggleLogbook={handleToggleLogbook}
         onToggleManual={() => setManualOpen((v) => !v)}
         onToggleMute={handleToggleMute}
         onSetSpeed={handleSetSpeed}
@@ -560,6 +746,46 @@ export default function App() {
           progress={tutorial}
           onDismiss={() => setTutorial((prev) => ({ ...prev, dismissed: true }))}
         />
+      ) : null}
+
+      {achievementToast ? (
+        <div
+          id="achievement-toast"
+          className="achievement-toast"
+          role="status"
+          aria-live="polite"
+        >
+          <button
+            type="button"
+            className="achievement-toast-main"
+            onClick={() => {
+              setAchievementToast(null);
+              handleOpenLogbook('dispenser');
+            }}
+          >
+            <span className="achievement-toast-badge mono">
+              +{achievementToast.rewardTokens} ◎
+            </span>
+            <span className="achievement-toast-copy">
+              <strong className="mono">ACHIEVEMENT UNLOCKED</strong>
+              <span>
+                {achievementToast.title}
+                {achievementToast.extraCount > 0
+                  ? ` (+${achievementToast.extraCount} more)`
+                  : ''}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="close-btn"
+            style={{ width: 22, height: 22, fontSize: 14 }}
+            onClick={() => setAchievementToast(null)}
+            aria-label="Dismiss achievement notification"
+          >
+            ×
+          </button>
+        </div>
       ) : null}
 
       <MapCanvas
@@ -580,6 +806,7 @@ export default function App() {
         <HubSelectorModal
           initialMode={state.gameMode}
           initialAirlineName={state.airlineName}
+          logbook={logbook}
           onSelectHub={handleSelectHub}
           onHoverHub={setHoveredHubCode}
         />
@@ -613,6 +840,7 @@ export default function App() {
       {state.started && fleetDrawerOpen ? (
         <FleetDrawer
           state={state}
+          logbook={logbook}
           focusedAircraftId={focusedAircraftId}
           onClose={() => {
             setFleetDrawerOpen(false);
@@ -626,6 +854,7 @@ export default function App() {
           onBuyUsedAircraft={handleBuyUsedAircraft}
           onSetMaintenancePolicy={handleSetMaintenancePolicy}
           onDisposeAircraft={handleDisposeAircraft}
+          onOpenLogbookCollection={() => handleOpenLogbook('collection')}
         />
       ) : null}
 
@@ -651,6 +880,19 @@ export default function App() {
         <OpsManualModal
           fuelPriceTier={state.fuelPriceTier}
           onClose={() => setManualOpen(false)}
+        />
+      ) : null}
+
+      {logbookOpen ? (
+        <LogbookModal
+          state={state}
+          logbook={logbook}
+          initialTab={logbookTab}
+          onClose={() => setLogbookOpen(false)}
+          onPullCapsule={handlePullCapsule}
+          onSetStampInk={handleSetStampInk}
+          onTogglePinStamp={handleTogglePinStamp}
+          onToggleBlueprintLivery={handleToggleBlueprintLivery}
         />
       ) : null}
 

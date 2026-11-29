@@ -294,6 +294,9 @@ export interface GameState {
   dailyPassengers: number;
   dailyConnectingPassengers: number;
   totalPassengersCarried: number;
+  cumulativeCargoRevenue: number;
+  weatherEventsResolvedHighRep: number;
+  maxActiveRoutes: number;
   peakFleetSize: number;
   maintenancePolicy: MaintenancePolicy;
   fuelPriceTier: FuelPriceTier;

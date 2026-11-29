@@ -7,6 +7,8 @@ import {
   formatMoneyCompact,
   getAircraftDailyHoursLimit,
 } from '../sim/catalog';
+import { BLUEPRINTS_BY_ID } from '../sim/logbook';
+import type { LogbookState } from '../sim/logbook';
 import {
   checkAircraftRouteCompatibility,
   getAircraftRouteFrequency,
@@ -14,9 +16,11 @@ import {
   getMaxAdditionalRoundTrips,
 } from '../sim/simulation';
 import type { GameState, MaintenancePolicy } from '../types/game';
+import { BlueprintSvg } from './CollectibleArtwork';
 
 interface FleetDrawerProps {
   state: GameState;
+  logbook: LogbookState;
   focusedAircraftId: string | null;
   onClose: () => void;
   onFocusAircraft: (aircraftId: string | null) => void;
@@ -27,12 +31,14 @@ interface FleetDrawerProps {
   onBuyUsedAircraft: (listingId: string) => void;
   onSetMaintenancePolicy: (policy: MaintenancePolicy) => void;
   onDisposeAircraft: (aircraftId: string) => void;
+  onOpenLogbookCollection: () => void;
 }
 
 const POLICIES: MaintenancePolicy[] = ['lean', 'standard', 'rigorous'];
 
 export function FleetDrawer({
   state,
+  logbook,
   focusedAircraftId,
   onClose,
   onFocusAircraft,
@@ -43,6 +49,7 @@ export function FleetDrawer({
   onBuyUsedAircraft,
   onSetMaintenancePolicy,
   onDisposeAircraft,
+  onOpenLogbookCollection,
 }: FleetDrawerProps) {
   const [tab, setTab] = useState<'fleet' | 'market'>('fleet');
 
@@ -51,6 +58,9 @@ export function FleetDrawer({
   const dailyMaintTotal = Math.round(
     state.fleet.length * activePolicy.dailyBasePerPlane * activePolicy.costMult
   );
+  const activeBlueprint = logbook.activeBlueprintId
+    ? BLUEPRINTS_BY_ID[logbook.activeBlueprintId]
+    : null;
 
   return (
     <aside className="fleet-drawer" aria-label="Fleet and aircraft acquisition">
@@ -98,6 +108,28 @@ export function FleetDrawer({
       <div className="card-body">
         {tab === 'fleet' ? (
           <>
+            {activeBlueprint ? (
+              <div className="fleet-livery-banner" data-testid="fleet-livery-banner">
+                <BlueprintSvg blueprintId={activeBlueprint.id} compact />
+                <div className="fleet-livery-copy">
+                  <div className="card-kicker" style={{ marginBottom: 1 }}>
+                    ACTIVE COLLECTOR LIVERY
+                  </div>
+                  <div className="row-title" style={{ fontSize: 12 }}>
+                    {activeBlueprint.name}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-outline"
+                    style={{ fontSize: 10, padding: '2px 7px', marginTop: 4 }}
+                    onClick={onOpenLogbookCollection}
+                  >
+                    Change in Logbook
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {/* 3-Tier Maintenance Policy Selector */}
             <div className="catalog-card" style={{ gap: 6 }}>
               <div
@@ -210,6 +242,17 @@ export function FleetDrawer({
                       <div className="row-title">
                         <span className="mono">{ac.specCode}</span>
                         <span className="badge neutral">{ac.registration}</span>
+                        {activeBlueprint ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: `${activeBlueprint.accentColor}1a`,
+                              color: activeBlueprint.accentColor,
+                            }}
+                          >
+                            {activeBlueprint.badgeShort}
+                          </span>
+                        ) : null}
                         {ac.isUsed ? (
                           <span className="badge amber">
                             {ac.ageYears}y · {ac.condition}%

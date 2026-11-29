@@ -5,8 +5,10 @@ import {
   formatMoneyCompact,
   getSeasonInfo,
 } from '../sim/catalog';
+import type { LogbookState } from '../sim/logbook';
 import { formatBoardDate } from '../sim/simulation';
 import type { GameState, SimSpeed } from '../types/game';
+import { CityStampSvg } from './CollectibleArtwork';
 
 interface FlapTileProps {
   label: string;
@@ -86,10 +88,13 @@ function FlapTile({
 
 interface SplitFlapBarProps {
   state: GameState;
+  logbook: LogbookState;
   fleetDrawerOpen: boolean;
+  logbookOpen: boolean;
   manualOpen: boolean;
   muted: boolean;
   onToggleFleetDrawer: () => void;
+  onToggleLogbook: () => void;
   onToggleManual: () => void;
   onToggleMute: () => void;
   onSetSpeed: (speed: SimSpeed) => void;
@@ -97,10 +102,13 @@ interface SplitFlapBarProps {
 
 export function SplitFlapBar({
   state,
+  logbook,
   fleetDrawerOpen,
+  logbookOpen,
   manualOpen,
   muted,
   onToggleFleetDrawer,
+  onToggleLogbook,
   onToggleManual,
   onToggleMute,
   onSetSpeed,
@@ -146,6 +154,12 @@ export function SplitFlapBar({
       ? `${idleCount} IDLE`
       : undefined;
 
+  const pinnedStampId = logbook.pinnedStampId;
+  const pinnedFinish = pinnedStampId
+    ? logbook.unlockedStamps[pinnedStampId] ?? 'charcoal'
+    : 'charcoal';
+  const showLogbookDot = logbook.hasUnread || logbook.tokens > 0;
+
   return (
     <header className="splitflap-bar" aria-label="Operations departure board">
       <div className="brand-plate">
@@ -158,7 +172,14 @@ export function SplitFlapBar({
         </div>
         <div className="brand-copy">
           <h1 className="brand-title">Great Circle</h1>
-          <div className="brand-sub">{state.airlineName.toUpperCase()}</div>
+          <div className="brand-sub-row">
+            {pinnedStampId ? (
+              <span className="pinned-stamp-mini" title="Pinned city stamp">
+                <CityStampSvg stampId={pinnedStampId} finish={pinnedFinish} size={16} />
+              </span>
+            ) : null}
+            <div className="brand-sub">{state.airlineName.toUpperCase()}</div>
+          </div>
         </div>
         {state.started ? (
           <span
@@ -273,6 +294,34 @@ export function SplitFlapBar({
             </button>
           ))}
         </div>
+
+        <button
+          id="open-logbook-btn"
+          type="button"
+          className={`help-btn logbook-icon-btn ${logbookOpen ? 'active' : ''}`}
+          onClick={onToggleLogbook}
+          aria-label="Open Flight Logbook"
+          title={`Flight Logbook (${logbook.tokens} Dispatch ${logbook.tokens === 1 ? 'Token' : 'Tokens'})`}
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 20h14" />
+            <path d="M6 17h12v-2a3 3 0 0 0-3-3H9a3 3 0 0 0-3 3v2Z" />
+            <path d="M10 12V8.8a2.8 2.8 0 1 1 4 0V12" />
+          </svg>
+          {showLogbookDot ? (
+            <span className="logbook-badge-dot" aria-hidden="true" />
+          ) : null}
+        </button>
 
         <button
           id="toggle-mute-btn"

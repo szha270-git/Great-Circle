@@ -298,16 +298,19 @@ export function createInitialAirports(hubCode?: string): Record<string, AirportR
   const map: Record<string, AirportRuntime> = {};
   for (const spec of AIRPORTS) {
     const isPrimary = spec.code === hubCode;
+    const gateSlots = isPrimary
+      ? Math.max(spec.initialGateSlots, 8)
+      : spec.initialGateSlots;
     map[spec.code] = {
       code: spec.code,
       population: spec.basePopulation,
-      gateSlots: spec.initialGateSlots,
+      gateSlots,
       extraSlotsPurchased: 0,
       isHub: isPrimary,
       isPrimaryHub: isPrimary,
       usedSlots: 0,
       backlog: 0,
-      backlogCapacity: spec.initialGateSlots * 36,
+      backlogCapacity: gateSlots * 36,
       pressure: 0,
       overflowTimer: 0,
       isConnected: isPrimary,
@@ -443,6 +446,9 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     dailyPassengers: 0,
     dailyConnectingPassengers: 0,
     totalPassengersCarried: 0,
+    cumulativeCargoRevenue: 0,
+    weatherEventsResolvedHighRep: 0,
+    maxActiveRoutes: 0,
     peakFleetSize: 0,
     maintenancePolicy: 'standard',
     fuelPriceTier: 'normal',
@@ -534,6 +540,9 @@ export function startGameWithHub(
     dailyPassengers: 0,
     dailyConnectingPassengers: 0,
     totalPassengersCarried: 0,
+    cumulativeCargoRevenue: 0,
+    weatherEventsResolvedHighRep: 0,
+    maxActiveRoutes: 0,
     peakFleetSize: starterFleet.length,
     maintenancePolicy: 'standard',
     fuelPriceTier: 'normal',
@@ -919,6 +928,10 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     monthlyLeaseTotal,
     dailyPassengers,
     dailyConnectingPassengers: totalConnectingPax,
+    maxActiveRoutes: Math.max(
+      state.maxActiveRoutes,
+      nextRoutes.filter((r) => r.activeAircraftCount > 0).length
+    ),
     peakFleetSize: Math.max(state.peakFleetSize, state.fleet.length),
   };
 }
@@ -1448,10 +1461,20 @@ export function resolveOpsEventAction(
     };
   }
 
+  const isWeatherRelated =
+    event.type === 'weather' ||
+    event.type === 'diversion' ||
+    event.type === 'lightning';
+  const nextWeatherHighRep =
+    isWeatherRelated && nextReputation >= 70
+      ? state.weatherEventsResolvedHighRep + 1
+      : state.weatherEventsResolvedHighRep;
+
   return recalculateNetworkMetrics({
     ...state,
     cash: nextCash,
     reputation: nextReputation,
+    weatherEventsResolvedHighRep: nextWeatherHighRep,
     fleet: nextFleet,
     activeEvent: null,
     gameOver,
@@ -1809,6 +1832,7 @@ export function stepOneDay(prevState: GameState): GameState {
     insolvencyDays: nextInsolvencyDays,
     reputation: nextReputation,
     totalPassengersCarried: nextTotalPassengers,
+    cumulativeCargoRevenue: state.cumulativeCargoRevenue + state.dailyCargoRevenue,
     peakFleetSize: nextPeakFleet,
     fuelPriceTier: nextFuelTier,
     fuelPriceMult: nextFuelMult,
