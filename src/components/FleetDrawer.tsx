@@ -11,6 +11,7 @@ import { BLUEPRINTS_BY_ID } from '../sim/logbook';
 import type { LogbookState } from '../sim/logbook';
 import {
   checkAircraftRouteCompatibility,
+  checkAircraftRouteConnectivity,
   getAircraftRouteFrequency,
   getAircraftUtilisation,
   getMaxAdditionalRoundTrips,
@@ -213,6 +214,12 @@ export function FleetDrawer({
                         r.distanceKm
                       );
                       if (!compat.compatible) return false;
+                      if (
+                        !checkAircraftRouteConnectivity(ac, r, state.routes)
+                          .compatible
+                      ) {
+                        return false;
+                      }
                       return getMaxAdditionalRoundTrips(ac, r, state.routes) >= 1;
                     })
                   : [];

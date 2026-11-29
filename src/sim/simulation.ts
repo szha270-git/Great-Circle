@@ -183,6 +183,201 @@ export function checkAircraftRouteCompatibility(
   return { compatible: true };
 }
 
+/**
+ * Returns the set of airport IATA codes served by an aircraft's active route assignments.
+ */
+export function getAircraftServedAirports(
+  ac: OwnedAircraft,
+  routes: Route[],
+  excludeRouteId?: string
+): Set<string> {
+  const routeById = new Map(routes.map((r) => [r.id, r]));
+  const airports = new Set<string>();
+  for (const assignment of ac.assignments) {
+    if (assignment.dailyRoundTrips <= 0) continue;
+    if (excludeRouteId && assignment.routeId === excludeRouteId) continue;
+    const route = routeById.get(assignment.routeId);
+    if (!route) continue;
+    airports.add(route.from);
+    airports.add(route.to);
+  }
+  return airports;
+}
+
+/**
+ * Formats a concise list of an aircraft's currently flown routes (e.g. "BNE–SYD").
+ */
+export function formatAircraftScheduleLabel(
+  ac: OwnedAircraft,
+  routes: Route[],
+  excludeRouteId?: string
+): string {
+  const routeById = new Map(routes.map((r) => [r.id, r]));
+  const labels: string[] = [];
+  for (const assignment of ac.assignments) {
+    if (assignment.dailyRoundTrips <= 0) continue;
+    if (excludeRouteId && assignment.routeId === excludeRouteId) continue;
+    const route = routeById.get(assignment.routeId);
+    if (!route) continue;
+    labels.push(`${route.from}–${route.to}`);
+  }
+  if (labels.length <= 2) return labels.join(', ');
+  return `${labels.slice(0, 2).join(', ')} +${labels.length - 2}`;
+}
+
+function getScheduleComponents(
+  assignments: OwnedAircraft['assignments'],
+  routes: Route[]
+): { assignment: OwnedAircraft['assignments'][number]; route: Route }[][] {
+  const routeById = new Map(routes.map((r) => [r.id, r]));
+  const items = assignments
+    .filter((a) => a.dailyRoundTrips > 0)
+    .map((assignment) => ({ assignment, route: routeById.get(assignment.routeId) }))
+    .filter(
+      (
+        item
+      ): item is {
+        assignment: OwnedAircraft['assignments'][number];
+        route: Route;
+      } => Boolean(item.route)
+    );
+
+  if (items.length <= 1) return items.length === 1 ? [items] : [];
+
+  const visited = new Set<number>();
+  const components: {
+    assignment: OwnedAircraft['assignments'][number];
+    route: Route;
+  }[][] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    if (visited.has(i)) continue;
+    const comp: typeof items = [];
+    const queue = [i];
+    visited.add(i);
+
+    while (queue.length > 0) {
+      const curIdx = queue.shift()!;
+      const cur = items[curIdx];
+      comp.push(cur);
+
+      for (let j = 0; j < items.length; j++) {
+        if (visited.has(j)) continue;
+        const other = items[j];
+        if (
+          other.route.from === cur.route.from ||
+          other.route.from === cur.route.to ||
+          other.route.to === cur.route.from ||
+          other.route.to === cur.route.to
+        ) {
+          visited.add(j);
+          queue.push(j);
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  return components;
+}
+
+/**
+ * Verifies that an aircraft's assigned routes form a single geographically connected schedule.
+ */
+export function isRouteScheduleConnected(
+  assignments: OwnedAircraft['assignments'],
+  routes: Route[]
+): boolean {
+  return getScheduleComponents(assignments, routes).length <= 1;
+}
+
+/**
+ * Validates whether an aircraft can be assigned to a route without teleporting
+ * across disconnected sectors.
+ * - Idle aircraft (0 assigned routes) can be assigned to any route within range.
+ * - Aircraft with 1+ assigned routes must share at least one airport (`from` or `to`)
+ *   with the airports they already serve.
+ */
+export function checkAircraftRouteConnectivity(
+  ac: OwnedAircraft,
+  route: Pick<Route, 'id' | 'from' | 'to'>,
+  routes: Route[]
+): CompatibilityResult {
+  if (getAircraftRouteFrequency(ac, route.id) > 0) {
+    return { compatible: true };
+  }
+
+  const servedAirports = getAircraftServedAirports(ac, routes, route.id);
+  if (servedAirports.size === 0) {
+    return { compatible: true };
+  }
+
+  if (servedAirports.has(route.from) || servedAirports.has(route.to)) {
+    return { compatible: true };
+  }
+
+  const fliesSummary = formatAircraftScheduleLabel(ac, routes, route.id);
+  return {
+    compatible: false,
+    reason: `No shared airport (flies ${fliesSummary})`,
+  };
+}
+
+/**
+ * Checks whether unassigning `routeId` from `ac` would split its remaining schedule
+ * into two or more disconnected islands.
+ */
+export function checkAircraftRouteRemoval(
+  ac: OwnedAircraft,
+  routeId: string,
+  routes: Route[]
+): { canRemove: boolean; reason?: string } {
+  const remaining = ac.assignments.filter((a) => a.routeId !== routeId);
+  const components = getScheduleComponents(remaining, routes);
+  if (components.length <= 1) {
+    return { canRemove: true };
+  }
+  const route = routes.find((r) => r.id === routeId);
+  const islandLabels = components
+    .map((comp) => comp.map((c) => `${c.route.from}–${c.route.to}`).join('/'))
+    .join(' and ');
+  const bridgeLabel = route ? `${route.from}⇄${route.to}` : routeId;
+  return {
+    canRemove: false,
+    reason: `Bridge route: ${bridgeLabel} links ${islandLabels}. Unassign an outer route first.`,
+  };
+}
+
+function pruneDisconnectedAssignments(
+  ac: OwnedAircraft,
+  routes: Route[]
+): {
+  assignments: OwnedAircraft['assignments'];
+  droppedRoutes: Route[];
+} {
+  const components = getScheduleComponents(ac.assignments, routes);
+  if (components.length <= 1) {
+    return { assignments: ac.assignments, droppedRoutes: [] };
+  }
+
+  const sorted = [...components].sort((a, b) => {
+    if (b.length !== a.length) return b.length - a.length;
+    const tripsA = a.reduce((sum, item) => sum + item.assignment.dailyRoundTrips, 0);
+    const tripsB = b.reduce((sum, item) => sum + item.assignment.dailyRoundTrips, 0);
+    return tripsB - tripsA;
+  });
+
+  const keepSet = new Set(sorted[0].map((item) => item.assignment.routeId));
+  const droppedRoutes = sorted
+    .slice(1)
+    .flatMap((comp) => comp.map((item) => item.route));
+
+  return {
+    assignments: ac.assignments.filter((a) => keepSet.has(a.routeId)),
+    droppedRoutes,
+  };
+}
+
 export function getRouteSeasonMultiplier(
   a: AirportSpec,
   b: AirportSpec,
@@ -1185,6 +1380,9 @@ function maybeGenerateOpsEvent(
       if (!checkAircraftRouteCompatibility(sp, fromSpec, toSpec, route.distanceKm).compatible) {
         return false;
       }
+      if (!checkAircraftRouteConnectivity(ac, route, state.routes).compatible) {
+        return false;
+      }
       return getMaxAdditionalRoundTrips(ac, route, state.routes) >= 1;
     })
     .sort((a, b) => {
@@ -1409,6 +1607,9 @@ export function resolveOpsEventAction(
     if (targetRoute) {
       nextFleet = nextFleet.map((ac) => {
         if (ac.id !== spareId) return ac;
+        if (!checkAircraftRouteConnectivity(ac, targetRoute, state.routes).compatible) {
+          return ac;
+        }
         const maxAdd = getMaxAdditionalRoundTrips(ac, targetRoute, state.routes);
         if (maxAdd < 1) return ac;
         const addFreq = Math.min(affectedFreq, maxAdd);
@@ -1914,13 +2115,16 @@ export function openRouteAction(
   // Default to Full-Service on strong business trunks, Low-Cost on mixed/leisure routes
   const avgBiz = (specA.businessIndex + specB.businessIndex) / 2;
   const defaultTier: ServiceTier = avgBiz >= 8 ? 'full-service' : 'low-cost';
-  const draftRoute = { distanceKm, serviceTier: defaultTier };
+  const draftRoute = { id, from: fromCode, to: toCode, distanceKm, serviceTier: defaultTier };
 
   const eligibleFleet = state.fleet.filter((ac) => {
     if (ac.aogDaysRemaining > 0) return false;
     const spec = AIRCRAFT_BY_CODE[ac.specCode];
     if (!spec) return false;
     if (!checkAircraftRouteCompatibility(spec, specA, specB, distanceKm).compatible) {
+      return false;
+    }
+    if (!checkAircraftRouteConnectivity(ac, draftRoute, state.routes).compatible) {
       return false;
     }
     return getMaxAdditionalRoundTrips(ac, draftRoute, state.routes) >= 1;
@@ -2014,7 +2218,7 @@ export function openRouteAction(
 
   const noticeMsg = chosen
     ? `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km) with ${chosen.specCode} (${chosen.registration}, ${initialFreq}×/day).`
-    : `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km). Assign an aircraft with spare daily hours to begin flights.`;
+    : `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km). Assign an idle or connected aircraft with spare daily hours to begin flights.`;
 
   const nextState = recalculateNetworkMetrics({
     ...state,
@@ -2030,21 +2234,42 @@ export function closeRouteAction(state: GameState, routeId: string): GameState {
   const target = state.routes.find((r) => r.id === routeId);
   if (!target) return state;
 
-  const nextFleet = state.fleet.map((ac) => ({
-    ...ac,
-    assignments: ac.assignments.filter((a) => a.routeId !== routeId),
-  }));
   const nextRoutes = state.routes.filter((r) => r.id !== routeId);
+  let notices = pushNotice(
+    state.notices,
+    `Closed route ${target.from} ⇄ ${target.to}. Scheduled aircraft hours freed.`,
+    'info'
+  );
+
+  const nextFleet = state.fleet.map((ac) => {
+    const hadRoute = ac.assignments.some((a) => a.routeId === routeId);
+    if (!hadRoute) return ac;
+    const stripped: OwnedAircraft = {
+      ...ac,
+      assignments: ac.assignments.filter((a) => a.routeId !== routeId),
+    };
+    const pruned = pruneDisconnectedAssignments(stripped, nextRoutes);
+    if (pruned.droppedRoutes.length > 0) {
+      const droppedLabel = pruned.droppedRoutes
+        .map((r) => `${r.from}–${r.to}`)
+        .join(', ');
+      notices = pushNotice(
+        notices,
+        `Auto-unassigned ${ac.registration} from disconnected sector ${droppedLabel} after closing ${target.from} ⇄ ${target.to}.`,
+        'warn'
+      );
+    }
+    return {
+      ...stripped,
+      assignments: pruned.assignments,
+    };
+  });
 
   return recalculateNetworkMetrics({
     ...state,
     routes: nextRoutes,
     fleet: nextFleet,
-    notices: pushNotice(
-      state.notices,
-      `Closed route ${target.from} ⇄ ${target.to}. Scheduled aircraft hours freed.`,
-      'info'
-    ),
+    notices,
   });
 }
 
@@ -2092,14 +2317,26 @@ export function setRouteServiceTierAction(
       };
     }
 
+    const stripped: OwnedAircraft = {
+      ...ac,
+      assignments: ac.assignments.filter((a) => a.routeId !== routeId),
+    };
+    const pruned = pruneDisconnectedAssignments(stripped, nextRoutes);
+    const extraDropped =
+      pruned.droppedRoutes.length > 0
+        ? ` Also unassigned disconnected sector ${pruned.droppedRoutes
+            .map((r) => `${r.from}–${r.to}`)
+            .join(', ')}.`
+        : '';
+
     notices = pushNotice(
       notices,
-      `Unassigned ${ac.registration} from ${updatedRoute.from} ⇄ ${updatedRoute.to} (exceeds ${maxHours}h/day under ${SERVICE_TIER_CONFIG[serviceTier].label}).`,
+      `Unassigned ${ac.registration} from ${updatedRoute.from} ⇄ ${updatedRoute.to} (exceeds ${maxHours}h/day under ${SERVICE_TIER_CONFIG[serviceTier].label}).${extraDropped}`,
       'warn'
     );
     return {
-      ...ac,
-      assignments: ac.assignments.filter((a) => a.routeId !== routeId),
+      ...stripped,
+      assignments: pruned.assignments,
     };
   });
 
@@ -2150,6 +2387,21 @@ export function assignAircraftToRouteAction(
         ),
       },
       error: compat.reason,
+    };
+  }
+
+  const connectivity = checkAircraftRouteConnectivity(ac, route, state.routes);
+  if (!connectivity.compatible) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `Cannot assign ${ac.registration} to ${route.from} ⇄ ${route.to}: ${connectivity.reason}.`,
+          'warn'
+        ),
+      },
+      error: connectivity.reason,
     };
   }
 
@@ -2212,7 +2464,14 @@ export function setAircraftRouteFrequencyAction(
   dailyRoundTrips: number
 ): { state: GameState; error?: string } {
   if (dailyRoundTrips <= 0) {
-    return { state: unassignAircraftAction(state, aircraftId, routeId) };
+    const acCheck = state.fleet.find((f) => f.id === aircraftId);
+    const removalCheck = acCheck
+      ? checkAircraftRouteRemoval(acCheck, routeId, state.routes)
+      : { canRemove: true };
+    const nextState = unassignAircraftAction(state, aircraftId, routeId);
+    return removalCheck.canRemove
+      ? { state: nextState }
+      : { state: nextState, error: removalCheck.reason };
   }
 
   const ac = state.fleet.find((f) => f.id === aircraftId);
@@ -2229,6 +2488,21 @@ export function setAircraftRouteFrequencyAction(
   const compat = checkAircraftRouteCompatibility(spec, from, to, route.distanceKm);
   if (!compat.compatible) {
     return { state, error: compat.reason };
+  }
+
+  const connectivity = checkAircraftRouteConnectivity(ac, route, state.routes);
+  if (!connectivity.compatible) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `Cannot assign ${ac.registration} to ${route.from} ⇄ ${route.to}: ${connectivity.reason}.`,
+          'warn'
+        ),
+      },
+      error: connectivity.reason,
+    };
   }
 
   const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
@@ -2273,6 +2547,23 @@ export function unassignAircraftAction(
   aircraftId: string,
   routeId?: string
 ): GameState {
+  if (routeId) {
+    const targetAc = state.fleet.find((f) => f.id === aircraftId);
+    if (targetAc) {
+      const removal = checkAircraftRouteRemoval(targetAc, routeId, state.routes);
+      if (!removal.canRemove) {
+        return {
+          ...state,
+          notices: pushNotice(
+            state.notices,
+            `Cannot unassign ${targetAc.registration}: ${removal.reason}`,
+            'warn'
+          ),
+        };
+      }
+    }
+  }
+
   const nextFleet = state.fleet.map((f) => {
     if (f.id !== aircraftId) return f;
     return {

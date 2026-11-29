@@ -10,6 +10,8 @@ import {
   HUB_EXTRA_SLOTS,
   HUB_UPGRADE_COST,
   checkAircraftRouteCompatibility,
+  checkAircraftRouteConnectivity,
+  checkAircraftRouteRemoval,
   getAircraftRouteFrequency,
   getAircraftUtilisation,
   getGateSlotUpgradeCost,
@@ -285,6 +287,7 @@ export function InspectorPanel({
           a.aogDaysRemaining === 0 &&
           checkAircraftRouteCompatibility(specA, fromSpec, toSpec, route.distanceKm)
             .compatible &&
+          checkAircraftRouteConnectivity(a, route, state.routes).compatible &&
           getMaxAdditionalRoundTrips(a, route, state.routes) >= 1
             ? 0
             : 1;
@@ -292,6 +295,7 @@ export function InspectorPanel({
           b.aogDaysRemaining === 0 &&
           checkAircraftRouteCompatibility(specB, fromSpec, toSpec, route.distanceKm)
             .compatible &&
+          checkAircraftRouteConnectivity(b, route, state.routes).compatible &&
           getMaxAdditionalRoundTrips(b, route, state.routes) >= 1
             ? 0
             : 1;
@@ -307,7 +311,9 @@ export function InspectorPanel({
       const spec = AIRCRAFT_BY_CODE[ac.specCode];
       return (
         checkAircraftRouteCompatibility(spec, fromSpec, toSpec, route.distanceKm)
-          .compatible && getMaxAdditionalRoundTrips(ac, route, state.routes) >= 1
+          .compatible &&
+        checkAircraftRouteConnectivity(ac, route, state.routes).compatible &&
+        getMaxAdditionalRoundTrips(ac, route, state.routes) >= 1
       );
     }).length;
 
@@ -527,6 +533,7 @@ export function InspectorPanel({
                   const util = getAircraftUtilisation(ac, state.routes);
                   const maxAdd = getMaxAdditionalRoundTrips(ac, route, state.routes);
                   const canAddMore = !isAog && maxAdd >= 1;
+                  const removal = checkAircraftRouteRemoval(ac, route.id, state.routes);
 
                   return (
                     <div
@@ -540,6 +547,11 @@ export function InspectorPanel({
                           <span className="badge teal">
                             {util.usedHours.toFixed(1)}/{util.maxHours}h
                           </span>
+                          {!removal.canRemove ? (
+                            <span className="badge amber" title={removal.reason}>
+                              Bridge
+                            </span>
+                          ) : null}
                           {isAog ? (
                             <span className="badge crimson">
                               AOG {ac.aogDaysRemaining * 24}h
@@ -596,6 +608,11 @@ export function InspectorPanel({
                         <button
                           type="button"
                           className="btn-outline"
+                          title={
+                            removal.canRemove
+                              ? `Unassign ${ac.registration} from ${route.from} ⇄ ${route.to}`
+                              : removal.reason
+                          }
                           onClick={() => onUnassignAircraft(ac.id, route.id)}
                         >
                           Remove
@@ -645,6 +662,11 @@ export function InspectorPanel({
                     toSpec,
                     route.distanceKm
                   );
+                  const connectivity = checkAircraftRouteConnectivity(
+                    ac,
+                    route,
+                    state.routes
+                  );
                   const rtHours = getRoundTripHours(
                     spec,
                     route.distanceKm,
@@ -652,7 +674,11 @@ export function InspectorPanel({
                   );
                   const util = getAircraftUtilisation(ac, state.routes);
                   const maxAdd = getMaxAdditionalRoundTrips(ac, route, state.routes);
-                  const canAssign = compat.compatible && !isAog && maxAdd >= 1;
+                  const canAssign =
+                    compat.compatible &&
+                    connectivity.compatible &&
+                    !isAog &&
+                    maxAdd >= 1;
 
                   const otherRoutesSummary = ac.assignments
                     .map((a) => {
@@ -663,6 +689,16 @@ export function InspectorPanel({
                     })
                     .filter(Boolean)
                     .join(', ');
+
+                  const disableReason = isAog
+                    ? `In AOG Maintenance (${ac.aogDaysRemaining * 24}h remaining)`
+                    : !compat.compatible && compat.reason
+                    ? compat.reason
+                    : !connectivity.compatible && connectivity.reason
+                    ? connectivity.reason
+                    : maxAdd < 1
+                    ? `Needs ${rtHours.toFixed(1)}h/day · only ${util.remainingHours.toFixed(1)}h remaining`
+                    : undefined;
 
                   return (
                     <div
@@ -680,9 +716,20 @@ export function InspectorPanel({
                           ) : ac.assignments.length === 0 ? (
                             <span className="badge sage">IDLE</span>
                           ) : (
-                            <span className={`badge ${maxAdd >= 1 ? 'teal' : 'amber'}`}>
-                              {util.remainingHours.toFixed(1)}h free
-                            </span>
+                            <>
+                              <span
+                                className={`badge ${
+                                  connectivity.compatible && maxAdd >= 1
+                                    ? 'teal'
+                                    : 'amber'
+                                }`}
+                              >
+                                {util.remainingHours.toFixed(1)}h free
+                              </span>
+                              {!connectivity.compatible ? (
+                                <span className="badge amber">Disconnected</span>
+                              ) : null}
+                            </>
                           )}
                         </div>
                         <div className="row-sub mono">
@@ -693,16 +740,8 @@ export function InspectorPanel({
                             Scheduled: <span className="mono">{otherRoutesSummary}</span>
                           </div>
                         ) : null}
-                        {isAog ? (
-                          <div className="row-reason">
-                            In AOG Maintenance ({ac.aogDaysRemaining * 24}h remaining)
-                          </div>
-                        ) : !compat.compatible && compat.reason ? (
-                          <div className="row-reason">{compat.reason}</div>
-                        ) : maxAdd < 1 ? (
-                          <div className="row-reason">
-                            Needs {rtHours.toFixed(1)}h/day · only {util.remainingHours.toFixed(1)}h remaining
-                          </div>
+                        {disableReason ? (
+                          <div className="row-reason">{disableReason}</div>
                         ) : null}
                       </div>
                       <button
@@ -710,6 +749,7 @@ export function InspectorPanel({
                         type="button"
                         className="btn-outline"
                         disabled={!canAssign}
+                        title={disableReason ?? `Assign ${ac.registration} to ${route.from} ⇄ ${route.to}`}
                         onClick={() => onAssignAircraft(ac.id, route.id)}
                       >
                         Assign
