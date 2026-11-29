@@ -1,5 +1,8 @@
 import { AIRPORTS_BY_CODE } from './catalog';
-import { getAircraftUtilisation } from './simulation';
+import {
+  getAircraftUtilisation,
+  isRouteScheduleConnected,
+} from './simulation';
 import type { GameState } from '../types/game';
 
 export const LOGBOOK_STORAGE_KEY = 'great_circle_logbook_v1';
@@ -244,14 +247,18 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
   {
     id: 'full_utilisation',
     title: 'Full Utilisation',
-    description: 'Fly a single aircraft across 2+ routes at ≥85% daily utilisation.',
+    description:
+      'Fly a single aircraft across 2+ connected routes at ≥85% daily utilisation.',
     rewardTokens: 2,
     category: 'fleet',
     evaluate: (state) => {
       let bestPct = 0;
       let achieved = false;
       for (const ac of state.fleet) {
-        if (ac.assignments.length >= 2) {
+        if (
+          ac.assignments.length >= 2 &&
+          isRouteScheduleConnected(ac.assignments, state.routes)
+        ) {
           const u = getAircraftUtilisation(ac, state.routes);
           if (u.pct > bestPct) bestPct = u.pct;
           if (u.pct >= 85) achieved = true;

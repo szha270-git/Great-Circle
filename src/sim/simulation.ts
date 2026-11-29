@@ -1037,6 +1037,12 @@ export function startGameWithHub(
   const cleanName = airlineName.trim() || 'Southern Cross';
   const modeCfg = GAME_MODE_CONFIG[gameMode];
 
+  const e190Spec = AIRCRAFT_BY_CODE['E190-E2'];
+  const secondStarterCode =
+    e190Spec && hubSpec.runwayLengthM >= e190Spec.minRunwayM
+      ? 'E190-E2'
+      : 'ATR-72';
+
   const starterFleet: OwnedAircraft[] = [
     {
       id: 'ac-1',
@@ -1056,8 +1062,8 @@ export function startGameWithHub(
     },
     {
       id: 'ac-2',
-      registration: makeRegistration(country, 2, 'E190-E2'),
-      specCode: 'E190-E2',
+      registration: makeRegistration(country, 2, secondStarterCode),
+      specCode: secondStarterCode,
       ownership: 'owned',
       assignments: [],
       phaseOffset: 0.58,

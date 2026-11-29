@@ -26,7 +26,7 @@ export const AIRCRAFT_BY_CODE: Record<string, AircraftSpec> = Object.fromEntries
   AIRCRAFT_CATALOG.map((ac) => [ac.code, ac])
 );
 
-export const STARTER_HUB_CODES = ['BNE', 'SYD', 'MEL', 'AKL'] as const;
+export const STARTER_HUB_CODES: string[] = AIRPORTS.map((a) => a.code);
 
 export const MONTH_NAMES = [
   'JAN',
