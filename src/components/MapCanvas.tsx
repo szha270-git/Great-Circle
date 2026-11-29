@@ -13,6 +13,8 @@ import type { MapTransform } from '../sim/geo';
 import {
   calculateDirectODDemand,
   checkAircraftRouteCompatibility,
+  checkAircraftRouteConnectivity,
+  computeRenderedAircraftSnapshots,
   getAircraftUtilisation,
   getMaxAdditionalRoundTrips,
   routeKey,
@@ -487,9 +489,6 @@ export function MapCanvas({
       }
 
       // 6. Active Great-Circle Routes
-      const planeHits: PlaneHitBox[] = [];
-      const fleetById = Object.fromEntries(st.fleet.map((f) => [f.id, f]));
-
       for (const route of st.routes) {
         const fromSpec = AIRPORTS_BY_CODE[route.from];
         const toSpec = AIRPORTS_BY_CODE[route.to];
@@ -573,73 +572,8 @@ export function MapCanvas({
           ctx.fillText(tag, mid[0], mid[1]);
         }
 
-        // Animated Minimalist Plane Silhouettes along the great-circle arc (skip AOG grounded)
-        const flyingIds = route.aircraftIds.filter((id) => {
-          const plane = fleetById[id];
-          return plane && plane.aogDaysRemaining === 0;
-        });
-
-        flyingIds.forEach((acId, idx) => {
-          const ac = fleetById[acId];
-          if (!ac) return;
-          const spec = AIRCRAFT_BY_CODE[ac.specCode];
-          if (!spec) return;
-
-          // Smooth speed proportional to real cruise speed over sector distance
-          const speedScale = Math.max(
-            0.055,
-            Math.min(0.24, (spec.cruiseSpeedKmh / Math.max(380, route.distanceKm)) * 0.14)
-          );
-          const stagger = idx / Math.max(1, flyingIds.length);
-          const rawCycle = (simClockRef.current * speedScale + ac.phaseOffset + stagger) % 2;
-          const forward = rawCycle < 1;
-          const frac = forward ? rawCycle : 2 - rawCycle;
-
-          // Avoid overlapping directly on top of airport node center
-          const clampedFrac = 0.05 + frac * 0.9;
-          const delta = forward ? 0.014 : -0.014;
-          const [lon1, lat1] = interpolateGreatCircle(
-            fromSpec.lat,
-            fromSpec.lon,
-            toSpec.lat,
-            toSpec.lon,
-            clampedFrac
-          );
-          const [lon2, lat2] = interpolateGreatCircle(
-            fromSpec.lat,
-            fromSpec.lon,
-            toSpec.lat,
-            toSpec.lon,
-            Math.max(0, Math.min(1, clampedFrac + delta))
-          );
-
-          const [px, py] = project(lon1, lat1, t);
-          const [nx, ny] = project(lon2, lat2, t);
-          const heading = Math.atan2(ny - py, nx - px);
-
-          const planeFill =
-            focusedAcId === ac.id || isSelected
-              ? COLORS.terracotta
-              : isStrained
-              ? '#983920'
-              : COLORS.ink;
-
-          drawMinimalistPlane(
-            ctx,
-            px,
-            py,
-            heading,
-            spec.category,
-            spec.silhouetteScale,
-            planeFill
-          );
-
-          planeHits.push({ x: px, y: py, routeId: route.id, aircraftId: ac.id });
-        });
-
         ctx.restore();
       }
-      planeHitsRef.current = planeHits;
 
       // 7. Live Drag-to-Create Route Preview Arc
       if (drag.mode === 'route' && drag.originCode && drag.moved) {
@@ -683,12 +617,17 @@ export function MapCanvas({
               st.month,
               st.reputation
             );
-            const alreadyOpen = st.routes.some(
-              (r) => r.id === routeKey(originSpec.code, targetSpec.code)
-            );
+            const draftId = routeKey(originSpec.code, targetSpec.code);
+            const alreadyOpen = st.routes.some((r) => r.id === draftId);
             const avgBiz = (originSpec.businessIndex + targetSpec.businessIndex) / 2;
             const draftTier = avgBiz >= 8 ? 'full-service' : 'low-cost';
-            const draftRoute = { distanceKm: od.distanceKm, serviceTier: draftTier as 'full-service' | 'low-cost' };
+            const draftRoute = {
+              id: draftId,
+              from: originSpec.code,
+              to: targetSpec.code,
+              distanceKm: od.distanceKm,
+              serviceTier: draftTier as 'full-service' | 'low-cost',
+            };
             const availCompat = st.fleet
               .filter((ac) => {
                 if (ac.aogDaysRemaining > 0) return false;
@@ -700,6 +639,12 @@ export function MapCanvas({
                     targetSpec,
                     od.distanceKm
                   ).compatible
+                ) {
+                  return false;
+                }
+                if (
+                  !checkAircraftRouteConnectivity(ac, draftRoute, st.routes)
+                    .compatible
                 ) {
                   return false;
                 }
@@ -727,7 +672,7 @@ export function MapCanvas({
               ? 'Route already active — release to inspect'
               : availCompat.length > 0
               ? `Auto-assign: ${availCompat[0].specCode} (${availCompat[0].registration}) · ${getAircraftUtilisation(availCompat[0], st.routes).remainingHours.toFixed(1)}h free`
-              : 'No aircraft with spare hours (opens unassigned)';
+              : 'No connected aircraft with spare hours (opens unassigned)';
 
             ctx.font = '600 11px "IBM Plex Mono", monospace';
             const w1 = ctx.measureText(line1).width;
@@ -946,6 +891,129 @@ export function MapCanvas({
         ctx.fillText(spec.name, lx, ly + 11.5);
 
         ctx.restore();
+      }
+
+      // 8b. Active Physical Fleet Aircraft (strictly 1 icon per active physical plane)
+      const planeHits: PlaneHitBox[] = [];
+      const routeById = Object.fromEntries(st.routes.map((r) => [r.id, r]));
+      const aircraftSnapshots = computeRenderedAircraftSnapshots(
+        st,
+        simClockRef.current
+      );
+
+      for (const snap of aircraftSnapshots) {
+        const activeRoute = routeById[snap.routeId];
+        const isRouteSelected = sel?.type === 'route' && sel.id === snap.routeId;
+        const isStrained =
+          Boolean(activeRoute) &&
+          activeRoute.unservedPassengers > 25 &&
+          activeRoute.loadFactor >= 0.94;
+
+        const planeFill =
+          focusedAcId === snap.aircraftId || isRouteSelected
+            ? COLORS.terracotta
+            : isStrained
+            ? '#983920'
+            : COLORS.ink;
+
+        if (snap.phase === 'flight') {
+          const fromSpec = AIRPORTS_BY_CODE[snap.fromCode];
+          const toSpec = AIRPORTS_BY_CODE[snap.toCode];
+          if (!fromSpec || !toSpec) continue;
+
+          // Keep smoothly clear of airport node centers while tracing the exact directional leg
+          const clampedFrac = 0.05 + snap.progress * 0.9;
+          const [lon1, lat1] = interpolateGreatCircle(
+            fromSpec.lat,
+            fromSpec.lon,
+            toSpec.lat,
+            toSpec.lon,
+            clampedFrac
+          );
+          const [lon2, lat2] = interpolateGreatCircle(
+            fromSpec.lat,
+            fromSpec.lon,
+            toSpec.lat,
+            toSpec.lon,
+            Math.min(1, clampedFrac + 0.014)
+          );
+
+          const [px, py] = project(lon1, lat1, t);
+          const [nx, ny] = project(lon2, lat2, t);
+          const heading = Math.atan2(ny - py, nx - px);
+
+          drawMinimalistPlane(
+            ctx,
+            px,
+            py,
+            heading,
+            snap.category,
+            snap.silhouetteScale,
+            planeFill
+          );
+
+          planeHits.push({
+            x: px,
+            y: py,
+            routeId: snap.routeId,
+            aircraftId: snap.aircraftId,
+          });
+        } else {
+          // Brief turnaround pause: subtly parked on the airport apron pointing toward the next leg
+          const apSpec = AIRPORTS_BY_CODE[snap.airportCode ?? snap.fromCode];
+          const nextSpec = AIRPORTS_BY_CODE[snap.toCode];
+          if (!apSpec || !nextSpec) continue;
+
+          const [ax, ay] = project(apSpec.lon, apSpec.lat, t);
+          const [nLon, nLat] = interpolateGreatCircle(
+            apSpec.lat,
+            apSpec.lon,
+            nextSpec.lat,
+            nextSpec.lon,
+            0.06
+          );
+          const [nx, ny] = project(nLon, nLat, t);
+          const heading = Math.atan2(ny - ay, nx - ax);
+
+          const parkDist = 10.5;
+          const px = ax + Math.cos(heading) * parkDist;
+          const py = ay + Math.sin(heading) * parkDist;
+
+          ctx.save();
+          // Subtle turnaround pulse ring
+          ctx.beginPath();
+          ctx.arc(px, py, 6.2 + pulsePhase * 2.8, 0, Math.PI * 2);
+          ctx.strokeStyle =
+            focusedAcId === snap.aircraftId || isRouteSelected
+              ? `rgba(196, 83, 53, ${(1 - pulsePhase) * 0.55})`
+              : `rgba(44, 110, 127, ${(1 - pulsePhase) * 0.45})`;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.88;
+          drawMinimalistPlane(
+            ctx,
+            px,
+            py,
+            heading,
+            snap.category,
+            snap.silhouetteScale * 0.86,
+            planeFill
+          );
+          ctx.restore();
+
+          planeHits.push({
+            x: px,
+            y: py,
+            routeId: snap.routeId,
+            aircraftId: snap.aircraftId,
+          });
+        }
+      }
+      planeHitsRef.current = planeHits;
+      const renderedCountStr = String(planeHits.length);
+      if (canvas.dataset.renderedAircraftCount !== renderedCountStr) {
+        canvas.dataset.renderedAircraftCount = renderedCountStr;
       }
 
       // 9. Minimalist Cartographic Compass & Scale Bar (Bottom-Right when no inspector, else subtle top-left below bar)

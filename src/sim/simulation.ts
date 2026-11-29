@@ -16,6 +16,7 @@ import {
 import { greatCircleDistanceKm } from './geo';
 import type {
   ActiveOpsEvent,
+  AircraftCategory,
   AircraftSpec,
   AirportRuntime,
   AirportSpec,
@@ -376,6 +377,367 @@ function pruneDisconnectedAssignments(
     assignments: ac.assignments.filter((a) => keepSet.has(a.routeId)),
     droppedRoutes,
   };
+}
+
+export interface ItineraryFlightSegment {
+  kind: 'flight';
+  routeId: string;
+  from: string;
+  to: string;
+  distanceKm: number;
+  durationHours: number;
+  startHour: number;
+  endHour: number;
+  visualDurationHours: number;
+  visualStartHour: number;
+  visualEndHour: number;
+}
+
+export interface ItineraryTurnaroundSegment {
+  kind: 'turnaround';
+  airportCode: string;
+  routeId: string;
+  nextFrom: string;
+  nextTo: string;
+  durationHours: number;
+  startHour: number;
+  endHour: number;
+  visualDurationHours: number;
+  visualStartHour: number;
+  visualEndHour: number;
+}
+
+export type ItinerarySegment =
+  | ItineraryFlightSegment
+  | ItineraryTurnaroundSegment;
+
+export interface AircraftDailyItinerary {
+  aircraftId: string;
+  pivotAirport: string;
+  segments: ItinerarySegment[];
+  flightLegs: ItineraryFlightSegment[];
+  totalDurationHours: number;
+  totalVisualHours: number;
+}
+
+export interface SampledItineraryState {
+  phase: 'flight' | 'turnaround';
+  segment: ItinerarySegment;
+  progress: number; // 0..1 within active segment
+}
+
+export interface RenderedAircraftSnapshot {
+  aircraftId: string;
+  specCode: string;
+  category: AircraftCategory;
+  silhouetteScale: number;
+  routeId: string;
+  phase: 'flight' | 'turnaround';
+  fromCode: string;
+  toCode: string;
+  airportCode?: string;
+  progress: number;
+}
+
+const VISUAL_HOURS_PER_SIM_SEC = 0.25;
+const TURNAROUND_VISUAL_SCALE = 0.35;
+
+/**
+ * Deterministically converts an aircraft's assigned routes (and daily frequencies)
+ * into a single continuous circular sequence of directional flight legs + turnarounds.
+ * Every leg departs from the exact airport where the previous leg arrived.
+ */
+export function buildAircraftDailyItinerary(
+  aircraft: OwnedAircraft,
+  routes: Route[],
+  airports?: Record<string, AirportRuntime>
+): AircraftDailyItinerary {
+  const spec = AIRCRAFT_BY_CODE[aircraft.specCode];
+  if (!spec) {
+    return {
+      aircraftId: aircraft.id,
+      pivotAirport: '',
+      segments: [],
+      flightLegs: [],
+      totalDurationHours: 0,
+      totalVisualHours: 0,
+    };
+  }
+
+  const routeById = new Map(routes.map((r) => [r.id, r]));
+  const activeEntries = aircraft.assignments
+    .filter((a) => a.dailyRoundTrips > 0)
+    .map((assignment) => ({
+      assignment,
+      route: routeById.get(assignment.routeId),
+    }))
+    .filter(
+      (
+        entry
+      ): entry is {
+        assignment: OwnedAircraft['assignments'][number];
+        route: Route;
+      } => Boolean(entry.route)
+    )
+    .sort((a, b) => a.route.id.localeCompare(b.route.id));
+
+  if (activeEntries.length === 0) {
+    return {
+      aircraftId: aircraft.id,
+      pivotAirport: '',
+      segments: [],
+      flightLegs: [],
+      totalDurationHours: 0,
+      totalVisualHours: 0,
+    };
+  }
+
+  // Choose primary pivot airport:
+  // - Single route: route.from
+  // - Multi-route: airport shared by the most assigned routes (tie-break: total frequency, hub status, code)
+  let pivotAirport: string;
+  if (activeEntries.length === 1) {
+    pivotAirport = activeEntries[0].route.from;
+  } else {
+    const routeDegree = new Map<string, number>();
+    const freqSum = new Map<string, number>();
+    for (const { route, assignment } of activeEntries) {
+      routeDegree.set(route.from, (routeDegree.get(route.from) ?? 0) + 1);
+      routeDegree.set(route.to, (routeDegree.get(route.to) ?? 0) + 1);
+      freqSum.set(
+        route.from,
+        (freqSum.get(route.from) ?? 0) + assignment.dailyRoundTrips
+      );
+      freqSum.set(
+        route.to,
+        (freqSum.get(route.to) ?? 0) + assignment.dailyRoundTrips
+      );
+    }
+
+    const candidates = Array.from(routeDegree.keys()).sort((a, b) => {
+      const degDiff = (routeDegree.get(b) ?? 0) - (routeDegree.get(a) ?? 0);
+      if (degDiff !== 0) return degDiff;
+      const freqDiff = (freqSum.get(b) ?? 0) - (freqSum.get(a) ?? 0);
+      if (freqDiff !== 0) return freqDiff;
+      const aPrimary = airports?.[a]?.isPrimaryHub ? 1 : 0;
+      const bPrimary = airports?.[b]?.isPrimaryHub ? 1 : 0;
+      if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+      const aHub = airports?.[a]?.isHub ? 1 : 0;
+      const bHub = airports?.[b]?.isHub ? 1 : 0;
+      if (aHub !== bHub) return bHub - aHub;
+      return a.localeCompare(b);
+    });
+    pivotAirport = candidates[0];
+  }
+
+  // Build adjacency list & remaining round-trip counts for DFS Eulerian round-trip walk
+  const remainingRoundTrips = new Map<string, number>();
+  const incidentByAirport = new Map<string, Route[]>();
+
+  for (const { route, assignment } of activeEntries) {
+    remainingRoundTrips.set(route.id, assignment.dailyRoundTrips);
+    if (!incidentByAirport.has(route.from)) incidentByAirport.set(route.from, []);
+    if (!incidentByAirport.has(route.to)) incidentByAirport.set(route.to, []);
+    incidentByAirport.get(route.from)!.push(route);
+    incidentByAirport.get(route.to)!.push(route);
+  }
+
+  // Deterministic ordering at every airport
+  for (const list of incidentByAirport.values()) {
+    list.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  const rawLegs: { route: Route; from: string; to: string }[] = [];
+
+  const traverse = (airportCode: string) => {
+    const incident = incidentByAirport.get(airportCode) ?? [];
+    for (const route of incident) {
+      while ((remainingRoundTrips.get(route.id) ?? 0) > 0) {
+        remainingRoundTrips.set(
+          route.id,
+          (remainingRoundTrips.get(route.id) ?? 0) - 1
+        );
+        const nextAirport =
+          route.from === airportCode ? route.to : route.from;
+        rawLegs.push({ route, from: airportCode, to: nextAirport });
+        traverse(nextAirport);
+        rawLegs.push({ route, from: nextAirport, to: airportCode });
+      }
+    }
+  };
+
+  traverse(pivotAirport);
+
+  const segments: ItinerarySegment[] = [];
+  const flightLegs: ItineraryFlightSegment[] = [];
+  let cursorHours = 0;
+  let cursorVisualHours = 0;
+
+  for (let i = 0; i < rawLegs.length; i++) {
+    const leg = rawLegs[i];
+    const nextLeg = rawLegs[(i + 1) % rawLegs.length];
+    const tierCfg = SERVICE_TIER_CONFIG[leg.route.serviceTier];
+
+    const flightHours = Math.max(
+      0.15,
+      Math.round((leg.route.distanceKm / spec.cruiseSpeedKmh) * 100) / 100
+    );
+    const turnaroundHours = Math.max(
+      0.35,
+      Math.round((spec.turnaroundHours + tierCfg.turnaroundBufferHrs) * 100) /
+        100
+    );
+    const turnaroundVisualHours = Math.max(
+      0.12,
+      Math.min(0.45, Math.round(turnaroundHours * TURNAROUND_VISUAL_SCALE * 100) / 100)
+    );
+
+    const flightSeg: ItineraryFlightSegment = {
+      kind: 'flight',
+      routeId: leg.route.id,
+      from: leg.from,
+      to: leg.to,
+      distanceKm: leg.route.distanceKm,
+      durationHours: flightHours,
+      startHour: cursorHours,
+      endHour: cursorHours + flightHours,
+      visualDurationHours: flightHours,
+      visualStartHour: cursorVisualHours,
+      visualEndHour: cursorVisualHours + flightHours,
+    };
+    segments.push(flightSeg);
+    flightLegs.push(flightSeg);
+    cursorHours += flightHours;
+    cursorVisualHours += flightHours;
+
+    const turnaroundSeg: ItineraryTurnaroundSegment = {
+      kind: 'turnaround',
+      airportCode: leg.to,
+      routeId: nextLeg.route.id,
+      nextFrom: nextLeg.from,
+      nextTo: nextLeg.to,
+      durationHours: turnaroundHours,
+      startHour: cursorHours,
+      endHour: cursorHours + turnaroundHours,
+      visualDurationHours: turnaroundVisualHours,
+      visualStartHour: cursorVisualHours,
+      visualEndHour: cursorVisualHours + turnaroundVisualHours,
+    };
+    segments.push(turnaroundSeg);
+    cursorHours += turnaroundHours;
+    cursorVisualHours += turnaroundVisualHours;
+  }
+
+  return {
+    aircraftId: aircraft.id,
+    pivotAirport,
+    segments,
+    flightLegs,
+    totalDurationHours: Math.round(cursorHours * 100) / 100,
+    totalVisualHours: Math.round(cursorVisualHours * 100) / 100,
+  };
+}
+
+function getDeterministicAircraftPhase(ac: OwnedAircraft): number {
+  let hash = 0;
+  for (let i = 0; i < ac.id.length; i++) {
+    hash = (hash * 31 + ac.id.charCodeAt(i)) % 10000;
+  }
+  const idJitter = (hash % 997) / 997;
+  return (((ac.phaseOffset ?? 0) * 0.65 + idJitter * 0.35) % 1 + 1) % 1;
+}
+
+/**
+ * Samples the active flight leg or turnaround pause for an aircraft's daily itinerary
+ * at the given continuous simulation clock (in seconds).
+ */
+export function sampleAircraftItineraryState(
+  itinerary: AircraftDailyItinerary,
+  simClockSec: number,
+  phaseFraction = 0
+): SampledItineraryState | null {
+  if (itinerary.segments.length === 0 || itinerary.totalVisualHours <= 0) {
+    return null;
+  }
+
+  const total = itinerary.totalVisualHours;
+  const rawTime =
+    simClockSec * VISUAL_HOURS_PER_SIM_SEC + phaseFraction * total;
+  const t = ((rawTime % total) + total) % total;
+
+  for (const seg of itinerary.segments) {
+    if (t >= seg.visualStartHour && t <= seg.visualEndHour) {
+      const span = Math.max(1e-5, seg.visualDurationHours);
+      const progress = Math.max(
+        0,
+        Math.min(1, (t - seg.visualStartHour) / span)
+      );
+      return { phase: seg.kind, segment: seg, progress };
+    }
+  }
+
+  const fallback = itinerary.segments[0];
+  return { phase: fallback.kind, segment: fallback, progress: 0 };
+}
+
+/**
+ * Computes exactly one rendered aircraft snapshot per active physical aircraft in `state.fleet`,
+ * skipping idle and AOG-grounded aircraft. Used directly by MapCanvas.
+ */
+export function computeRenderedAircraftSnapshots(
+  state: GameState,
+  simClockSec: number
+): RenderedAircraftSnapshot[] {
+  const snapshots: RenderedAircraftSnapshot[] = [];
+
+  for (const ac of state.fleet) {
+    if (ac.aogDaysRemaining > 0) continue;
+    if (ac.assignments.length === 0) continue;
+
+    const spec = AIRCRAFT_BY_CODE[ac.specCode];
+    if (!spec) continue;
+
+    const itinerary = buildAircraftDailyItinerary(
+      ac,
+      state.routes,
+      state.airports
+    );
+    const sampled = sampleAircraftItineraryState(
+      itinerary,
+      simClockSec,
+      getDeterministicAircraftPhase(ac)
+    );
+    if (!sampled) continue;
+
+    if (sampled.segment.kind === 'flight') {
+      snapshots.push({
+        aircraftId: ac.id,
+        specCode: ac.specCode,
+        category: spec.category,
+        silhouetteScale: spec.silhouetteScale,
+        routeId: sampled.segment.routeId,
+        phase: 'flight',
+        fromCode: sampled.segment.from,
+        toCode: sampled.segment.to,
+        progress: sampled.progress,
+      });
+    } else {
+      snapshots.push({
+        aircraftId: ac.id,
+        specCode: ac.specCode,
+        category: spec.category,
+        silhouetteScale: spec.silhouetteScale,
+        routeId: sampled.segment.routeId,
+        phase: 'turnaround',
+        fromCode: sampled.segment.nextFrom,
+        toCode: sampled.segment.nextTo,
+        airportCode: sampled.segment.airportCode,
+        progress: sampled.progress,
+      });
+    }
+  }
+
+  return snapshots;
 }
 
 export function getRouteSeasonMultiplier(
