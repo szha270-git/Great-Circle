@@ -482,7 +482,7 @@ export function InspectorPanel({
                         <div className="row-sub mono">
                           {isAog
                             ? `${ac.aogReason ?? 'Maintenance'} · Halted`
-                            : `${rt}×/day · ${(rt * 2 * spec.seats).toLocaleString()} seats`}
+                            : `${spec.seats} seats · ${rt * 2} flights/day (${(rt * 2 * spec.seats).toLocaleString()} seats/day)`}
                         </div>
                       </div>
                       <button
@@ -559,7 +559,7 @@ export function InspectorPanel({
                           ) : null}
                         </div>
                         <div className="row-sub mono">
-                          {spec.seats} seats · {rt}×/day ({rt * 2 * spec.seats} cap)
+                          {spec.seats} seats · {rt * 2} flights/day ({(rt * 2 * spec.seats).toLocaleString()} seats/day)
                         </div>
                         {isAog ? (
                           <div className="row-reason">
