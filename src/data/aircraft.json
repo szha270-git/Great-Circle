@@ -13,6 +13,8 @@
     "landingFee": 210,
     "turnaroundHours": 0.55,
     "silhouetteScale": 0.85,
+    "dailyMaintMult": 0.78,
+    "fuelWeight": 0.45,
     "description": "Nimble short-field turboprop for regional hops, alpine runways, and thin feeder spokes."
   },
   {
@@ -29,6 +31,8 @@
     "landingFee": 290,
     "turnaroundHours": 0.65,
     "silhouetteScale": 0.96,
+    "dailyMaintMult": 0.9,
+    "fuelWeight": 0.5,
     "description": "Efficient regional jet capable of trans-Tasman crossings, Perth corridors, and Queenstown approaches."
   },
   {
@@ -47,6 +51,7 @@
     "silhouetteScale": 1.02,
     "dailyHoursLimit": 16,
     "bellyCargoTonnes": 1.8,
+    "fuelWeight": 0.52,
     "description": "Ultra-efficient 140-seat short-field jet ideal for thin domestic trunks, Wellington, and trans-Tasman routes."
   },
   {
@@ -63,6 +68,7 @@
     "landingFee": 380,
     "turnaroundHours": 0.8,
     "silhouetteScale": 1.08,
+    "fuelWeight": 0.55,
     "description": "High-capacity single-aisle workhorse for Golden Triangle, Wellington, and Tasman routes."
   },
   {
@@ -79,6 +85,7 @@
     "landingFee": 440,
     "turnaroundHours": 0.95,
     "silhouetteScale": 1.16,
+    "fuelWeight": 0.58,
     "description": "8,700 km extended-range narrowbody reaching Singapore, Bali, and Hong Kong from Australian hubs."
   },
   {
@@ -91,13 +98,14 @@
     "minRunwayM": 2770,
     "purchaseCost": 15200000,
     "monthlyLeaseCost": 500000,
-    "operatingCostPerKm": 13.6,
-    "landingFee": 590,
+    "operatingCostPerKm": 15.6,
+    "landingFee": 640,
     "turnaroundHours": 1.2,
     "silhouetteScale": 1.28,
     "dailyHoursLimit": 17,
     "bellyCargoTonnes": 12.5,
-    "dailyMaintMult": 1.25,
+    "dailyMaintMult": 1.35,
+    "fuelWeight": 0.68,
     "usedMarketOnly": true,
     "description": "Capital-efficient Used Market widebody workhorse with strong belly cargo and higher fuel burn."
   },
@@ -111,12 +119,13 @@
     "minRunwayM": 2750,
     "purchaseCost": 20500000,
     "monthlyLeaseCost": 680000,
-    "operatingCostPerKm": 11.4,
-    "landingFee": 600,
+    "operatingCostPerKm": 12.6,
+    "landingFee": 620,
     "turnaroundHours": 1.2,
     "silhouetteScale": 1.3,
     "dailyHoursLimit": 18,
     "bellyCargoTonnes": 13.0,
+    "fuelWeight": 0.6,
     "description": "Lower-capex long-haul twin with efficient Trent 7000 burn and strong belly cargo across Asia-Pacific."
   },
   {
@@ -129,10 +138,11 @@
     "minRunwayM": 2800,
     "purchaseCost": 24000000,
     "monthlyLeaseCost": 790000,
-    "operatingCostPerKm": 12.1,
-    "landingFee": 620,
+    "operatingCostPerKm": 13.4,
+    "landingFee": 650,
     "turnaroundHours": 1.25,
     "silhouetteScale": 1.32,
+    "fuelWeight": 0.6,
     "description": "Ultra-long-haul widebody flagship built for Tokyo Haneda, Taipei, Hong Kong, and high-cargo Asia-Pacific trunks."
   },
   {
@@ -145,12 +155,13 @@
     "minRunwayM": 2800,
     "purchaseCost": 28500000,
     "monthlyLeaseCost": 940000,
-    "operatingCostPerKm": 12.4,
-    "landingFee": 660,
+    "operatingCostPerKm": 13.8,
+    "landingFee": 680,
     "turnaroundHours": 1.25,
     "silhouetteScale": 1.36,
     "dailyHoursLimit": 18,
     "bellyCargoTonnes": 16.0,
+    "fuelWeight": 0.58,
     "description": "Top-tier 325-seat flagship combining 15,000 km range, leading fuel efficiency, and heavy belly cargo."
   },
   {
@@ -163,14 +174,15 @@
     "minRunwayM": 3200,
     "purchaseCost": 34000000,
     "monthlyLeaseCost": 1120000,
-    "operatingCostPerKm": 22.8,
-    "landingFee": 1050,
+    "operatingCostPerKm": 36.5,
+    "landingFee": 2800,
     "turnaroundHours": 1.65,
     "silhouetteScale": 1.48,
     "dailyHoursLimit": 18,
     "bellyCargoTonnes": 18.0,
-    "dailyMaintMult": 2.2,
+    "dailyMaintMult": 2.8,
+    "fuelWeight": 0.8,
     "usedMarketOnly": true,
-    "description": "525-seat 4-engine superjumbo for slot-constrained major hubs (3,200m+ runway). Rare Used Market / Sandbox flagship."
+    "description": "525-seat 4-engine superjumbo for slot-constrained major hubs (3,200m+ runway). Thrives on packed trunks; vulnerable to fuel spikes."
   }
 ]

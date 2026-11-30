@@ -199,6 +199,27 @@ export function getAircraftDailyHoursLimit(spec: AircraftSpec): number {
   return spec.dailyHoursLimit ?? DAILY_OPERATING_HOURS[spec.category];
 }
 
+const FUEL_WEIGHT_BY_CATEGORY: Record<AircraftCategory, number> = {
+  turboprop: 0.45,
+  'regional-jet': 0.5,
+  narrowbody: 0.55,
+  'long-narrowbody': 0.58,
+  widebody: 0.62,
+};
+
+export function getAircraftFuelWeight(spec: AircraftSpec): number {
+  return spec.fuelWeight ?? FUEL_WEIGHT_BY_CATEGORY[spec.category];
+}
+
+/**
+ * Identifies smaller ANZ regional starting hubs (ZQN, WLG, HBA, DUD, CBR, CNS, DRW)
+ * with base populations below 600,000 for balanced early-game home-base economics.
+ */
+export function isRegionalStarterHub(airportCode: string): boolean {
+  const spec = AIRPORTS_BY_CODE[airportCode];
+  return Boolean(spec && !spec.isApacGateway && spec.basePopulation < 600_000);
+}
+
 export function getBitreBaseline(routeId: string): {
   cancelRate: number;
   delayRate: number;

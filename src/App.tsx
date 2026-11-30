@@ -24,6 +24,12 @@ import type {
   StampInkFinish,
 } from './sim/logbook';
 import {
+  clearActiveRun,
+  loadActiveRun,
+  saveActiveRun,
+} from './sim/persistence';
+import type { LoadedActiveRun } from './sim/persistence';
+import {
   acquireAircraftAction,
   assignAircraftToRouteAction,
   buyGateSlotsAction,
@@ -110,6 +116,9 @@ export default function App() {
     loadRushBestRecord()
   );
   const [logbook, setLogbook] = useState<LogbookState>(() => loadLogbook());
+  const [savedRun, setSavedRun] = useState<LoadedActiveRun | null>(() =>
+    loadActiveRun()
+  );
   const [achievementToast, setAchievementToast] = useState<AchievementToast | null>(
     null
   );
@@ -130,6 +139,20 @@ export default function App() {
   const prevEventIdRef = useRef<number | null>(null);
   const recordedGameOverRef = useRef(false);
   const achToastSeqRef = useRef(0);
+  const lastAutoSaveTsRef = useRef(0);
+
+  const persistRunNow = useCallback((nextState: GameState) => {
+    if (!nextState.started) return;
+    if (nextState.gameOver) {
+      clearActiveRun();
+      setSavedRun(null);
+      return;
+    }
+    const summary = saveActiveRun(nextState);
+    if (summary) {
+      lastAutoSaveTsRef.current = performance.now();
+    }
+  }, []);
 
   const syncAchievementsForState = useCallback((nextState: GameState) => {
     if (!nextState.started) return;
@@ -154,6 +177,27 @@ export default function App() {
         extraCount: newlyUnlocked.length - 1,
       });
     }
+  }, []);
+
+  // Flush active run on background / pagehide so iOS Safari & WKWebView never lose progress
+  useEffect(() => {
+    const flushSave = () => {
+      const cur = stateRef.current;
+      if (cur.started && !cur.gameOver) {
+        saveActiveRun(cur);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSave();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flushSave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flushSave);
+    };
   }, []);
 
   // Auto-hide achievement toast after 5.5s
@@ -209,7 +253,7 @@ export default function App() {
     }
   }, [state.started, state.gameMode, state.gameOver, state.airports]);
 
-  // Persist Rush personal best score to localStorage once when a Rush run ends
+  // Persist Rush personal best score and clear finished active run once Game Over triggers
   useEffect(() => {
     if (!state.gameOver) {
       recordedGameOverRef.current = false;
@@ -217,6 +261,7 @@ export default function App() {
     }
     if (recordedGameOverRef.current) return;
     recordedGameOverRef.current = true;
+    clearActiveRun();
     playRadarPing();
     if (state.gameMode === 'rush') {
       saveRushBestRecord(
@@ -256,6 +301,14 @@ export default function App() {
         stateRef.current = next;
         setState(next);
         syncAchievementsForState(next);
+        // Throttled daily auto-save (~1.2s minimum interval so 4x speed never stutters)
+        if (next.gameOver) {
+          clearActiveRun();
+          setSavedRun(null);
+        } else if (ts - lastAutoSaveTsRef.current >= 1200) {
+          saveActiveRun(next);
+          lastAutoSaveTsRef.current = ts;
+        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -457,6 +510,7 @@ export default function App() {
     stateRef.current = next;
     prevMonthRef.current = next.month;
     setState(next);
+    persistRunNow(next);
     setHoveredHubCode(null);
     setSelection(null);
     setFleetDrawerOpen(false);
@@ -470,6 +524,68 @@ export default function App() {
     playCabinChime();
   };
 
+  const handleResumeRun = useCallback(() => {
+    unlockAudio();
+    const loaded = loadActiveRun() ?? savedRun;
+    if (!loaded) {
+      setSavedRun(null);
+      return;
+    }
+    const resumed = loaded.state;
+    dayAccumRef.current = 0;
+    recordedGameOverRef.current = false;
+    stateRef.current = resumed;
+    prevMonthRef.current = resumed.month;
+    lastSpeedRef.current = resumed.speed > 0 ? resumed.speed : 1;
+    setState(resumed);
+    setHoveredHubCode(null);
+    setSelection(null);
+    setFleetDrawerOpen(false);
+    setFocusedAircraftId(null);
+    setDismissedNoticeId(0);
+    setViewMode('anz');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setTutorial(
+      resumed.routes.length > 0 || resumed.totalDays > 0
+        ? {
+            dismissed: true,
+            step1OpenedRoute: resumed.routes.length > 0,
+            step2ConfiguredServiceAndPlane: resumed.routes.length > 0,
+            step3CheckedBacklogOrSlots: resumed.totalDays > 0,
+            step4HandledEvent: resumed.eventsResolvedCount > 0,
+          }
+        : createInitialTutorial()
+    );
+    setRushBaseline(loadRushBestRecord());
+    playCabinChime();
+  }, [savedRun]);
+
+  const handleReturnToMenu = useCallback(() => {
+    const cur = stateRef.current;
+    if (cur.started && !cur.gameOver) {
+      saveActiveRun(cur);
+      setSavedRun(loadActiveRun());
+    }
+    dayAccumRef.current = 0;
+    recordedGameOverRef.current = false;
+    const pre = {
+      ...createPreStartState(cur.gameMode),
+      airlineName: cur.airlineName,
+    };
+    stateRef.current = pre;
+    prevMonthRef.current = pre.month;
+    setState(pre);
+    setManualOpen(false);
+    setSelection(null);
+    setFleetDrawerOpen(false);
+    setFocusedAircraftId(null);
+    setDismissedNoticeId(0);
+    setViewMode('anz');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
   const handleSwitchViewMode = useCallback((mode: MapViewMode) => {
     setViewMode(mode);
     setZoom(1);
@@ -482,13 +598,14 @@ export default function App() {
     const didUnlock = !stateRef.current.apacUnlocked && next.apacUnlocked;
     stateRef.current = next;
     setState(next);
+    persistRunNow(next);
     if (didUnlock) {
       playAchievementChime();
       setViewMode('apac');
       setZoom(1);
       setPan({ x: 0, y: 0 });
     }
-  }, []);
+  }, [persistRunNow]);
 
   const handlePlayAgain = useCallback(() => {
     const cur = stateRef.current;
@@ -502,6 +619,7 @@ export default function App() {
     stateRef.current = next;
     prevMonthRef.current = next.month;
     setState(next);
+    persistRunNow(next);
     setSelection(null);
     setFleetDrawerOpen(false);
     setFocusedAircraftId(null);
@@ -512,12 +630,13 @@ export default function App() {
     setTutorial(createInitialTutorial());
     setRushBaseline(loadRushBestRecord());
     playCabinChime();
-  }, []);
+  }, [persistRunNow]);
 
   const handleSwitchMode = useCallback(() => {
     const cur = stateRef.current;
     dayAccumRef.current = 0;
     recordedGameOverRef.current = false;
+    setSavedRun(loadActiveRun());
     const next = {
       ...createPreStartState(cur.gameMode),
       airlineName: cur.airlineName,
@@ -565,6 +684,7 @@ export default function App() {
       );
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       syncAchievementsForState(res.state);
       if (res.routeId) {
         setSelection({ type: 'route', id: res.routeId });
@@ -576,7 +696,7 @@ export default function App() {
         );
       }
     },
-    [focusedAircraftId, syncAchievementsForState]
+    [focusedAircraftId, persistRunNow, syncAchievementsForState]
   );
 
   const handleSetServiceTier = useCallback(
@@ -586,6 +706,7 @@ export default function App() {
       const next = setRouteServiceTierAction(stateRef.current, routeId, tier);
       stateRef.current = next;
       setState(next);
+      persistRunNow(next);
       syncAchievementsForState(next);
       if (prevRoute && prevRoute.serviceTier !== tier) {
         setTutorial((t) => {
@@ -597,7 +718,7 @@ export default function App() {
         });
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
   const handleAssignAircraft = useCallback(
@@ -606,6 +727,7 @@ export default function App() {
       const res = assignAircraftToRouteAction(stateRef.current, aircraftId, routeId, 1);
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       syncAchievementsForState(res.state);
       if (!res.error) {
         setTutorial((t) => {
@@ -617,7 +739,7 @@ export default function App() {
         });
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
   const handleSetAircraftFrequency = useCallback(
@@ -631,6 +753,7 @@ export default function App() {
       );
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       syncAchievementsForState(res.state);
       if (!res.error) {
         setTutorial((t) => {
@@ -642,40 +765,44 @@ export default function App() {
         });
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
   const handleUnassignAircraft = useCallback(
     (aircraftId: string, routeId?: string) => {
-      setState((prev) => {
-        const next = unassignAircraftAction(prev, aircraftId, routeId);
-        stateRef.current = next;
-        return next;
-      });
+      if (!stateRef.current.started) return;
+      const next = unassignAircraftAction(stateRef.current, aircraftId, routeId);
+      stateRef.current = next;
+      setState(next);
+      persistRunNow(next);
     },
-    []
+    [persistRunNow]
   );
 
-  const handleCloseRoute = useCallback((routeId: string) => {
-    setState((prev) => {
-      const next = closeRouteAction(prev, routeId);
+  const handleCloseRoute = useCallback(
+    (routeId: string) => {
+      if (!stateRef.current.started) return;
+      const next = closeRouteAction(stateRef.current, routeId);
       stateRef.current = next;
-      return next;
-    });
-    setSelection((cur) => (cur?.type === 'route' && cur.id === routeId ? null : cur));
-  }, []);
+      setState(next);
+      persistRunNow(next);
+      setSelection((cur) => (cur?.type === 'route' && cur.id === routeId ? null : cur));
+    },
+    [persistRunNow]
+  );
 
   const handleAcquireAircraft = useCallback(
     (specCode: string, mode: 'buy' | 'lease') => {
       const res = acquireAircraftAction(stateRef.current, specCode, mode);
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       syncAchievementsForState(res.state);
       if (res.aircraftId) {
         setFocusedAircraftId(res.aircraftId);
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
   const handleBuyUsedAircraft = useCallback(
@@ -683,44 +810,55 @@ export default function App() {
       const res = buyUsedAircraftAction(stateRef.current, listingId);
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       syncAchievementsForState(res.state);
       if (res.aircraftId) {
         setFocusedAircraftId(res.aircraftId);
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
-  const handleSetMaintenancePolicy = useCallback((policy: MaintenancePolicy) => {
-    setState((prev) => {
-      const next = setMaintenancePolicyAction(prev, policy);
+  const handleSetMaintenancePolicy = useCallback(
+    (policy: MaintenancePolicy) => {
+      if (!stateRef.current.started) return;
+      const next = setMaintenancePolicyAction(stateRef.current, policy);
       stateRef.current = next;
-      return next;
-    });
-  }, []);
+      setState(next);
+      persistRunNow(next);
+    },
+    [persistRunNow]
+  );
 
-  const handleDisposeAircraft = useCallback((aircraftId: string) => {
-    setState((prev) => {
-      const next = disposeAircraftAction(prev, aircraftId);
+  const handleDisposeAircraft = useCallback(
+    (aircraftId: string) => {
+      if (!stateRef.current.started) return;
+      const next = disposeAircraftAction(stateRef.current, aircraftId);
       stateRef.current = next;
-      return next;
-    });
-    setFocusedAircraftId((cur) => (cur === aircraftId ? null : cur));
-  }, []);
+      setState(next);
+      persistRunNow(next);
+      setFocusedAircraftId((cur) => (cur === aircraftId ? null : cur));
+    },
+    [persistRunNow]
+  );
 
-  const handleBuyGateSlots = useCallback((airportCode: string) => {
-    if (!stateRef.current.started) return;
-    const next = buyGateSlotsAction(stateRef.current, airportCode);
-    stateRef.current = next;
-    setState(next);
-    setTutorial((t) =>
-      t.step1OpenedRoute &&
-      t.step2ConfiguredServiceAndPlane &&
-      !t.step3CheckedBacklogOrSlots
-        ? { ...t, step3CheckedBacklogOrSlots: true }
-        : t
-    );
-  }, []);
+  const handleBuyGateSlots = useCallback(
+    (airportCode: string) => {
+      if (!stateRef.current.started) return;
+      const next = buyGateSlotsAction(stateRef.current, airportCode);
+      stateRef.current = next;
+      setState(next);
+      persistRunNow(next);
+      setTutorial((t) =>
+        t.step1OpenedRoute &&
+        t.step2ConfiguredServiceAndPlane &&
+        !t.step3CheckedBacklogOrSlots
+          ? { ...t, step3CheckedBacklogOrSlots: true }
+          : t
+      );
+    },
+    [persistRunNow]
+  );
 
   const handleUpgradeHub = useCallback(
     (airportCode: string) => {
@@ -728,6 +866,7 @@ export default function App() {
       const next = upgradeHubAction(stateRef.current, airportCode);
       stateRef.current = next;
       setState(next);
+      persistRunNow(next);
       syncAchievementsForState(next);
       setTutorial((t) =>
         t.step1OpenedRoute &&
@@ -737,7 +876,7 @@ export default function App() {
           : t
       );
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
   const handleCreateTagService = useCallback(
@@ -751,20 +890,25 @@ export default function App() {
       );
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       if (res.tagServiceId) {
         playCabinChime();
         syncAchievementsForState(res.state);
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
-  const handleRemoveTagService = useCallback((tagServiceId: string) => {
-    if (!stateRef.current.started) return;
-    const next = removeTagServiceAction(stateRef.current, tagServiceId);
-    stateRef.current = next;
-    setState(next);
-  }, []);
+  const handleRemoveTagService = useCallback(
+    (tagServiceId: string) => {
+      if (!stateRef.current.started) return;
+      const next = removeTagServiceAction(stateRef.current, tagServiceId);
+      stateRef.current = next;
+      setState(next);
+      persistRunNow(next);
+    },
+    [persistRunNow]
+  );
 
   const handleSignCodeshare = useCallback(
     (partnerId: string) => {
@@ -772,20 +916,25 @@ export default function App() {
       const res = signCodeshareAction(stateRef.current, partnerId);
       stateRef.current = res.state;
       setState(res.state);
+      persistRunNow(res.state);
       if (!res.error) {
         playCabinChime();
         syncAchievementsForState(res.state);
       }
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
-  const handleCancelCodeshare = useCallback((partnerId: string) => {
-    if (!stateRef.current.started) return;
-    const next = cancelCodeshareAction(stateRef.current, partnerId);
-    stateRef.current = next;
-    setState(next);
-  }, []);
+  const handleCancelCodeshare = useCallback(
+    (partnerId: string) => {
+      if (!stateRef.current.started) return;
+      const next = cancelCodeshareAction(stateRef.current, partnerId);
+      stateRef.current = next;
+      setState(next);
+      persistRunNow(next);
+    },
+    [persistRunNow]
+  );
 
   const handleOpenFleetTab = useCallback((tab: FleetDrawerTab) => {
     setFleetDrawerTab(tab);
@@ -798,6 +947,7 @@ export default function App() {
       const next = resolveOpsEventAction(stateRef.current, choice);
       stateRef.current = next;
       setState(next);
+      persistRunNow(next);
       syncAchievementsForState(next);
       setTutorial((t) => {
         if (!t.step4HandledEvent) {
@@ -807,7 +957,7 @@ export default function App() {
         return t;
       });
     },
-    [syncAchievementsForState]
+    [persistRunNow, syncAchievementsForState]
   );
 
   const aogCount = state.fleet.filter((f) => f.aogDaysRemaining > 0).length;
@@ -896,9 +1046,12 @@ export default function App() {
 
       {!state.started ? (
         <HubSelectorModal
+          key={savedRun ? `saved-${savedRun.summary.savedAt}` : 'fresh'}
           initialMode={state.gameMode}
           initialAirlineName={state.airlineName}
           logbook={logbook}
+          savedRun={savedRun?.summary ?? null}
+          onResumeRun={handleResumeRun}
           onSelectHub={handleSelectHub}
           onHoverHub={setHoveredHubCode}
         />
@@ -991,6 +1144,8 @@ export default function App() {
       {manualOpen ? (
         <OpsManualModal
           fuelPriceTier={state.fuelPriceTier}
+          canReturnToMenu={state.started && !state.gameOver}
+          onReturnToMenu={handleReturnToMenu}
           onClose={() => setManualOpen(false)}
         />
       ) : null}

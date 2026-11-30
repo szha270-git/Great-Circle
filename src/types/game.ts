@@ -108,6 +108,7 @@ export interface AircraftSpec {
   dailyHoursLimit?: number;
   bellyCargoTonnes?: number;
   dailyMaintMult?: number;
+  fuelWeight?: number; // share of operatingCostPerKm sensitive to jet fuel cycles (0..1)
   usedMarketOnly?: boolean;
   description: string;
 }
@@ -234,6 +235,7 @@ export interface Route {
   codesharePartnerName?: string;
   codesharePartnerCode?: string;
   codeshareBonusPct?: number;
+  upliftCapped?: boolean;
 }
 
 export interface TagService {

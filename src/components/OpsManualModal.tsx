@@ -3,12 +3,19 @@ import type { FuelPriceTier, ServiceTier } from '../types/game';
 
 interface OpsManualModalProps {
   fuelPriceTier: FuelPriceTier;
+  canReturnToMenu?: boolean;
+  onReturnToMenu?: () => void;
   onClose: () => void;
 }
 
 const TIERS: ServiceTier[] = ['full-service', 'low-cost', 'extra-low-cost'];
 
-export function OpsManualModal({ fuelPriceTier, onClose }: OpsManualModalProps) {
+export function OpsManualModal({
+  fuelPriceTier,
+  canReturnToMenu = false,
+  onReturnToMenu,
+  onClose,
+}: OpsManualModalProps) {
   const fuelCfg = FUEL_PRICE_CONFIG[fuelPriceTier];
 
   return (
@@ -39,6 +46,27 @@ export function OpsManualModal({ fuelPriceTier, onClose }: OpsManualModalProps) 
         </div>
 
         <div className="manual-body">
+          {canReturnToMenu && onReturnToMenu ? (
+            <div className="manual-menu-bar">
+              <div>
+                <div className="card-kicker" style={{ marginBottom: 1 }}>
+                  AUTO-SAVE ACTIVE
+                </div>
+                <div className="row-sub">
+                  Your current run is saved automatically — return to the menu without losing progress.
+                </div>
+              </div>
+              <button
+                id="return-to-menu-btn"
+                type="button"
+                className="btn-outline"
+                onClick={onReturnToMenu}
+              >
+                New run / menu
+              </button>
+            </div>
+          ) : null}
+
           <section className="manual-section">
             <h3>1. Demand, Growth &amp; 1-Stop Hubs</h3>
             <p>
@@ -49,7 +77,8 @@ export function OpsManualModal({ fuelPriceTier, onClose }: OpsManualModalProps) 
             </p>
             <p>
               Connecting two spoke cities through any <strong>Hub</strong> unlocks 1-stop connecting
-              passengers automatically (with a modest connection penalty).
+              passengers automatically. Combined seasonal, hub-feed, and codeshare uplifts soft-cap at{' '}
+              <strong>+45%</strong> per route.
             </p>
           </section>
 
@@ -57,8 +86,9 @@ export function OpsManualModal({ fuelPriceTier, onClose }: OpsManualModalProps) 
             <h3>2. Belly Cargo &amp; Fuel Price Cycles</h3>
             <p>
               <strong>Belly Cargo:</strong> Every active flight carries passive freight in the
-              lower hold, scaling sharply on <code>A321XLR</code> and <code>B787-9</code> widebodies
-              to cushion cash flow during off-peak passenger months.
+              lower hold, scaling sharply on <code>A321XLR</code> and widebodies (<code>A330</code>,{' '}
+              <code>B787-9</code>, <code>A350-900</code>, <code>A380-800</code>) to cushion cash
+              flow during off-peak passenger months.
             </p>
             <p className="manual-tip">
               <strong>Current Jet Fuel Index:</strong>{' '}
@@ -66,7 +96,7 @@ export function OpsManualModal({ fuelPriceTier, onClose }: OpsManualModalProps) 
                 {fuelCfg.label.toUpperCase()} ({Math.round(fuelCfg.mult * 100)}%)
               </span>
               . Fuel cycles across quarters (Low → Normal → Elevated → Spike), rewarding modern
-              fuel-efficient frames over older used jets.
+              fuel-efficient frames and pressuring quadjet <code>A380-800</code> margins if load factor dips.
             </p>
           </section>
 

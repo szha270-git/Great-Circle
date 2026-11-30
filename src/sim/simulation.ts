@@ -14,7 +14,9 @@ import {
   formatMoneyCompact,
   getAircraftBellyCargoTonnes,
   getAircraftDailyHoursLimit,
+  getAircraftFuelWeight,
   getBitreBaseline,
+  isRegionalStarterHub,
 } from './catalog';
 import { greatCircleDistanceKm } from './geo';
 import type {
@@ -51,6 +53,7 @@ export const RUSH_OVERFLOW_DAYS_TO_FAIL = 20;
 export const HUB_UPGRADE_COST = 6_500_000;
 export const HUB_EXTRA_SLOTS = 6;
 export const GATE_SLOT_BUNDLE_SIZE = 2;
+export const MAX_ROUTE_UPLIFT_MULT = 1.45; // +45% soft ceiling on stacked seasonal + hub feed + codeshare bonuses
 
 const HOURS_EPS = 1e-4;
 
@@ -1691,14 +1694,29 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     // Slight market expansion when competitors stimulate a trunk (+18% total pie)
     const competitionPieBoost = overlappingRivals.length > 0 ? 1.18 : 1.0;
 
+    // Regional home-base loyalty & fee efficiency for smaller ANZ starting hubs (ZQN, WLG, HBA, DUD, CBR, etc.)
+    const isRegionalHomeSector =
+      isRegionalStarterHub(state.startingHubCode) &&
+      !specA.isApacGateway &&
+      !specB.isApacGateway &&
+      (r.from === state.startingHubCode || r.to === state.startingHubCode);
+    const regionalHomeDemandMult = isRegionalHomeSector ? 1.14 : 1.0;
+    const regionalLandingFeeMult = isRegionalHomeSector ? 0.8 : 1.0;
+
+    // Cap stacked route uplift bonuses (seasonal peak + hub feed + codeshare) at +45% (1.45x)
+    const baseOdDemand = od.demand / Math.max(0.1, od.seasonMultiplier);
+    const rawDemandUplift = od.seasonMultiplier * hubFeedMult * codeshareMult;
+    const cappedDemandUplift = Math.min(MAX_ROUTE_UPLIFT_MULT, rawDemandUplift);
+    r.upliftCapped = rawDemandUplift > MAX_ROUTE_UPLIFT_MULT + 0.001;
+
     r.directDemand = Math.round(
-      od.demand *
+      baseOdDemand *
+        cappedDemandUplift *
+        regionalHomeDemandMult *
         tierDemandMult *
         competitionPieBoost *
         playerShare *
-        rushDemandMult *
-        hubFeedMult *
-        codeshareMult
+        rushDemandMult
     );
     r.connectingDemand = Math.round(
       r.connectingDemand * tierDemandMult * rushDemandMult
@@ -1738,11 +1756,14 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       if (rt <= 0) continue;
       rawSeats += acSpec.seats * 2 * rt;
       const legs = 2 * rt;
+      const fuelWeight = getAircraftFuelWeight(acSpec);
       const fuelAdjustedCostPerKm =
         acSpec.operatingCostPerKm *
-        (0.45 + 0.55 * state.fuelPriceMult * ac.fuelBurnMult);
+        (1 - fuelWeight + fuelWeight * state.fuelPriceMult * ac.fuelBurnMult);
       routeFlightCost +=
-        legs * (r.distanceKm * fuelAdjustedCostPerKm + acSpec.landingFee);
+        legs *
+        (r.distanceKm * fuelAdjustedCostPerKm +
+          acSpec.landingFee * regionalLandingFeeMult);
       routeCargoTonnesDaily += legs * getAircraftBellyCargoTonnes(acSpec);
     }
 
@@ -1751,7 +1772,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     r.unservedPassengers = Math.max(0, r.totalDemand - r.passengersCarried);
     r.loadFactor = r.dailySeats > 0 ? r.passengersCarried / r.dailySeats : 0;
 
-    // Ticket yield (with seasonal yield cycle) + ancillary + passive belly cargo (with hub feed, codeshare & APAC cargo boost)
+    // Ticket yield (with seasonal yield cycle) + ancillary + passive belly cargo (capped at +45% stacked uplift)
     const baseFare =
       42 + r.distanceKm * 0.098 * (r.distanceKm > 1600 ? 0.92 : 1.0);
     const ticketPrice =
@@ -1768,12 +1789,17 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     const maxCargoIdx = Math.max(specA.cargoIndex ?? 5, specB.cargoIndex ?? 5);
     const cargoGatewayMult =
       maxCargoIdx > 5 ? 1 + (maxCargoIdx - 5) * 0.08 : 1.0;
+    const seasonalCargoMult =
+      od.seasonMultiplier > 1 ? 1 + (od.seasonMultiplier - 1) * 0.35 : 1.0;
+    const cappedCargoUplift = Math.min(
+      MAX_ROUTE_UPLIFT_MULT,
+      hubFeedMult * codeshareMult * seasonalCargoMult
+    );
     const cargoYieldPerTonne =
       (165 + r.distanceKm * 0.21) *
       cargoBizFactor *
       cargoGatewayMult *
-      hubFeedMult *
-      codeshareMult *
+      cappedCargoUplift *
       r.throttleFactor;
     const cargoRevenue = routeCargoTonnesDaily * cargoYieldPerTonne;
     const paxServiceCost = r.passengersCarried * tierCfg.serviceCostPerPax;
@@ -1828,16 +1854,21 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     );
     const thruHubMult = 1 + leg2.hubFeedBonusPct / 100;
     const thruCodeshareMult = 1 + (leg2.codeshareBonusPct ?? 0) / 100;
+    const thruBaseOd =
+      throughOd.demand / Math.max(0.1, throughOd.seasonMultiplier);
+    const cappedThruUplift = Math.min(
+      MAX_ROUTE_UPLIFT_MULT,
+      throughOd.seasonMultiplier * thruHubMult * thruCodeshareMult
+    );
 
     const throughDemand = Math.max(
       12,
       Math.round(
-        throughOd.demand *
+        thruBaseOd *
+          cappedThruUplift *
           THROUGH_CONVENIENCE_MULT *
           thruTierMult *
-          rushDemandMult *
-          thruHubMult *
-          thruCodeshareMult
+          rushDemandMult
       )
     );
 
@@ -3227,10 +3258,19 @@ export function openRouteAction(
     const rtHours = getRoundTripHours(spec, distanceKm, defaultTier);
     const maxHours = getAircraftDailyHoursLimit(spec);
     const maxAdd = getMaxAdditionalRoundTrips(chosen, draftRoute, state.routes);
+    const estOd = calculateDirectODDemand(
+      specA,
+      specB,
+      state.airports[fromCode].population,
+      state.airports[toCode].population,
+      state.month,
+      state.reputation
+    );
     if (
       chosen.assignments.length === 0 &&
       maxAdd >= 2 &&
-      2 * rtHours <= maxHours * 0.55
+      2 * rtHours <= maxHours * 0.55 &&
+      estOd.demand >= spec.seats * 2 * 0.85
     ) {
       initialFreq = 2;
     }
