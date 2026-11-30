@@ -22,6 +22,7 @@ interface LogbookModalProps {
   logbook: LogbookState;
   initialTab?: LogbookTab;
   reduceMotion?: boolean;
+  onOpenPoster?: () => void;
   onClose: () => void;
   onPullCapsule: () => GachaPullResult | null;
   onSetStampInk: (stampId: string, finish: StampInkFinish) => void;
@@ -34,6 +35,7 @@ export function LogbookModal({
   logbook,
   initialTab = 'achievements',
   reduceMotion = false,
+  onOpenPoster,
   onClose,
   onPullCapsule,
   onSetStampInk,
@@ -122,6 +124,17 @@ export function LogbookModal({
             <h2 id="logbook-modal-title">Flight Logbook</h2>
           </div>
           <div className="logbook-header-right">
+            {state.started && onOpenPoster ? (
+              <button
+                id="open-poster-from-logbook"
+                type="button"
+                className="logbook-poster-btn mono"
+                onClick={onOpenPoster}
+                aria-label="Open shareable Airline Dispatch Poster"
+              >
+                Share poster
+              </button>
+            ) : null}
             <div className="token-balance-pill mono" data-testid="logbook-token-count">
               <span className="token-coin" aria-hidden="true">◎</span>
               <span>{logbook.tokens}</span>

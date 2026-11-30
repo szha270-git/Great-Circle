@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DispatchPosterModal } from './components/DispatchPosterModal';
 import { EventModal } from './components/EventModal';
 import { FleetDrawer } from './components/FleetDrawer';
 import type { FleetDrawerTab } from './components/FleetDrawer';
@@ -119,6 +120,7 @@ export default function App() {
   const [logbookOpen, setLogbookOpen] = useState(false);
   const [logbookTab, setLogbookTab] = useState<LogbookTab>('achievements');
   const [manualOpen, setManualOpen] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
   const [showRivals, setShowRivals] = useState(true);
   const [rivalsLegendExpanded, setRivalsLegendExpanded] = useState(() =>
     typeof window !== 'undefined'
@@ -529,6 +531,14 @@ export default function App() {
     setLogbook(updated);
   }, []);
 
+  const handleOpenPoster = useCallback(() => {
+    if (!stateRef.current.started) return;
+    unlockAudio();
+    setManualOpen(false);
+    setLogbookOpen(false);
+    setPosterOpen(true);
+  }, []);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -542,6 +552,10 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (posterOpen) {
+          setPosterOpen(false);
+          return;
+        }
         if (logbookOpen) {
           setLogbookOpen(false);
           return;
@@ -581,6 +595,7 @@ export default function App() {
     state.activeEvent,
     state.activeGlobalEvent,
     state.gameOver,
+    posterOpen,
     logbookOpen,
     manualOpen,
     handleSetSpeed,
@@ -627,6 +642,7 @@ export default function App() {
     setHoveredHubCode(null);
     setSelection(null);
     setFleetDrawerOpen(false);
+    setPosterOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
     setViewMode('anz');
@@ -654,6 +670,7 @@ export default function App() {
     setHoveredHubCode(null);
     setSelection(null);
     setFleetDrawerOpen(false);
+    setPosterOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
     setViewMode('anz');
@@ -690,6 +707,8 @@ export default function App() {
     prevMonthRef.current = pre.month;
     setState(pre);
     setManualOpen(false);
+    setLogbookOpen(false);
+    setPosterOpen(false);
     setSelection(null);
     setFleetDrawerOpen(false);
     setFocusedAircraftId(null);
@@ -735,6 +754,7 @@ export default function App() {
     persistRunNow(next);
     setSelection(null);
     setFleetDrawerOpen(false);
+    setPosterOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
     setViewMode('anz');
@@ -759,6 +779,7 @@ export default function App() {
     setState(next);
     setSelection(null);
     setFleetDrawerOpen(false);
+    setPosterOpen(false);
     setFocusedAircraftId(null);
     setDismissedNoticeId(0);
     setViewMode('anz');
@@ -1299,6 +1320,7 @@ export default function App() {
           onUpdateAccessibility={handleUpdateAccessibility}
           canReturnToMenu={state.started && !state.gameOver}
           onReturnToMenu={handleReturnToMenu}
+          onOpenPoster={state.started ? handleOpenPoster : undefined}
           onClose={() => setManualOpen(false)}
         />
       ) : null}
@@ -1310,10 +1332,21 @@ export default function App() {
           initialTab={logbookTab}
           reduceMotion={accessibility.reduceMotion}
           onClose={() => setLogbookOpen(false)}
+          onOpenPoster={state.started ? handleOpenPoster : undefined}
           onPullCapsule={handlePullCapsule}
           onSetStampInk={handleSetStampInk}
           onTogglePinStamp={handleTogglePinStamp}
           onToggleBlueprintLivery={handleToggleBlueprintLivery}
+        />
+      ) : null}
+
+      {state.started && posterOpen ? (
+        <DispatchPosterModal
+          state={state}
+          logbook={logbook}
+          activeViewMode={viewMode}
+          differentiateWithoutColour={accessibility.differentiateWithoutColour}
+          onClose={() => setPosterOpen(false)}
         />
       ) : null}
 
@@ -1537,6 +1570,17 @@ export default function App() {
                       {state.globalEligible && !state.globalUnlocked ? (
                         <span className="view-ready-dot" aria-hidden="true" />
                       ) : null}
+                    </button>
+                    <button
+                      id="view-globe-btn"
+                      type="button"
+                      aria-pressed={viewMode === 'globe'}
+                      aria-label="Interactive 3D Globe view"
+                      className={`view-toggle-btn mono ${viewMode === 'globe' ? 'active' : ''}`}
+                      onClick={() => handleSwitchViewMode('globe')}
+                      title="Interactive matte-paper 3D Globe view"
+                    >
+                      3D
                     </button>
                   </div>
 

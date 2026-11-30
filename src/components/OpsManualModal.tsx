@@ -8,6 +8,7 @@ interface OpsManualModalProps {
   onUpdateAccessibility: (patch: Partial<AccessibilitySettings>) => void;
   canReturnToMenu?: boolean;
   onReturnToMenu?: () => void;
+  onOpenPoster?: () => void;
   onClose: () => void;
 }
 
@@ -19,6 +20,7 @@ export function OpsManualModal({
   onUpdateAccessibility,
   canReturnToMenu = false,
   onReturnToMenu,
+  onOpenPoster,
   onClose,
 }: OpsManualModalProps) {
   const fuelCfg = FUEL_PRICE_CONFIG[fuelPriceTier];
@@ -51,24 +53,38 @@ export function OpsManualModal({
         </div>
 
         <div className="manual-body">
-          {canReturnToMenu && onReturnToMenu ? (
+          {canReturnToMenu && (onReturnToMenu || onOpenPoster) ? (
             <div className="manual-menu-bar">
               <div>
                 <div className="card-kicker" style={{ marginBottom: 1 }}>
                   AUTO-SAVE ACTIVE
                 </div>
                 <div className="row-sub">
-                  Your current run is saved automatically — return to the menu without losing progress.
+                  Export a 4:5 archival Dispatch Poster or return to the menu without losing progress.
                 </div>
               </div>
-              <button
-                id="return-to-menu-btn"
-                type="button"
-                className="btn-outline"
-                onClick={onReturnToMenu}
-              >
-                New run / menu
-              </button>
+              <div className="manual-menu-actions">
+                {onOpenPoster ? (
+                  <button
+                    id="open-poster-from-manual"
+                    type="button"
+                    className="btn-primary"
+                    onClick={onOpenPoster}
+                  >
+                    Share poster
+                  </button>
+                ) : null}
+                {onReturnToMenu ? (
+                  <button
+                    id="return-to-menu-btn"
+                    type="button"
+                    className="btn-outline"
+                    onClick={onReturnToMenu}
+                  >
+                    New run / menu
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

@@ -479,3 +479,333 @@ export function distanceToPolyline(
   }
   return Math.sqrt(minDistSq);
 }
+
+// ============================================================================
+// Matte-Paper 3D Orthographic Globe Projection & Live Solar Terminator Helpers
+// ============================================================================
+
+export interface GlobeTransform {
+  width: number;
+  height: number;
+  cx: number;
+  cy: number;
+  radius: number;
+  centerLon: number;
+  centerLat: number;
+  zoom: number;
+}
+
+export interface GlobePoint {
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+  cosC: number;
+  visible: boolean;
+}
+
+export function normalizeLon(lon: number): number {
+  let l = ((lon + 180) % 360 + 360) % 360 - 180;
+  if (l === -180) l = 180;
+  return l;
+}
+
+export function clampGlobeLat(lat: number): number {
+  return Math.max(-68, Math.min(68, lat));
+}
+
+export function createGlobeTransform(
+  width: number,
+  height: number,
+  centerLon = 144,
+  centerLat = -22,
+  zoom = 1
+): GlobeTransform {
+  const isPhoneLandscape = height <= 500 && width > height;
+  const padTop = isPhoneLandscape ? 54 : width <= 768 ? 96 : 70;
+  const padBottom = isPhoneLandscape ? 56 : width <= 768 ? 86 : 68;
+  const padX = isPhoneLandscape ? 26 : 18;
+
+  const availW = Math.max(160, width - padX * 2);
+  const availH = Math.max(160, height - padTop - padBottom);
+  const baseRadius = Math.min(availW, availH) * 0.455;
+  const radius = baseRadius * Math.max(0.75, Math.min(2.6, zoom));
+
+  return {
+    width,
+    height,
+    cx: width / 2,
+    cy: padTop + availH / 2,
+    radius,
+    centerLon: normalizeLon(centerLon),
+    centerLat: clampGlobeLat(centerLat),
+    zoom,
+  };
+}
+
+/**
+ * Orthographic projection of (lon, lat) onto a 3D unit sphere rotated to (centerLon, centerLat).
+ * `altitudeScale > 1` elevates points smoothly above the sphere surface for arched long-haul routes.
+ */
+export function projectGlobe(
+  lon: number,
+  lat: number,
+  g: GlobeTransform,
+  altitudeScale = 1
+): GlobePoint {
+  const phi = lat * DEG_TO_RAD;
+  const phi0 = g.centerLat * DEG_TO_RAD;
+  const dLon = (lon - g.centerLon) * DEG_TO_RAD;
+
+  const sinPhi = Math.sin(phi);
+  const cosPhi = Math.cos(phi);
+  const sinPhi0 = Math.sin(phi0);
+  const cosPhi0 = Math.cos(phi0);
+  const cosDLon = Math.cos(dLon);
+  const sinDLon = Math.sin(dLon);
+
+  const cosC = sinPhi0 * sinPhi + cosPhi0 * cosPhi * cosDLon;
+  const nx = cosPhi * sinDLon;
+  const ny = -(cosPhi0 * sinPhi - sinPhi0 * cosPhi * cosDLon);
+
+  return {
+    x: g.cx + nx * g.radius * altitudeScale,
+    y: g.cy + ny * g.radius * altitudeScale,
+    nx,
+    ny,
+    cosC,
+    visible: cosC >= 0,
+  };
+}
+
+/**
+ * Clips a closed GeoPolygon ([lon, lat][]) against the orthographic front hemisphere (z >= 0),
+ * smoothly tracing along the curved horizon limb when polygons wrap around the back of the globe.
+ */
+export function sampleGlobePolygonClipped(
+  poly: [number, number][],
+  g: GlobeTransform
+): [number, number][] {
+  if (poly.length < 3) return [];
+
+  // Densify long coastline edges so horizon intersections hug the curved sphere smoothly
+  const dense: { nx: number; ny: number; z: number }[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const [lonA, latA] = poly[i];
+    const [lonB, latB] = poly[(i + 1) % poly.length];
+    const dLon = Math.abs(lonB - lonA);
+    const dLat = Math.abs(latB - latA);
+    const steps = Math.max(1, Math.min(10, Math.ceil(Math.max(dLon, dLat) / 5)));
+    for (let s = 0; s < steps; s++) {
+      const f = s / steps;
+      const p = projectGlobe(lonA + (lonB - lonA) * f, latA + (latB - latA) * f, g, 1);
+      dense.push({ nx: p.nx, ny: p.ny, z: p.cosC });
+    }
+  }
+
+  let anyFront = false;
+  let anyBack = false;
+  for (const v of dense) {
+    if (v.z >= 0) anyFront = true;
+    else anyBack = true;
+  }
+  if (!anyFront) return [];
+  if (!anyBack) {
+    return dense.map((v) => [g.cx + v.nx * g.radius, g.cy + v.ny * g.radius]);
+  }
+
+  // Sutherland-Hodgman clip against front hemisphere z >= 0, connecting horizon crossings along rim arc
+  const out: [number, number][] = [];
+  let lastExitRim: [number, number] | null = null;
+  let firstEntryRim: [number, number] | null = null;
+
+  const pushRimArc = (from: [number, number], to: [number, number]) => {
+    const a1 = Math.atan2(from[1], from[0]);
+    let da = Math.atan2(to[1], to[0]) - a1;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    const arcSteps = Math.max(2, Math.ceil(Math.abs(da) / 0.1));
+    for (let k = 1; k < arcSteps; k++) {
+      const ang = a1 + (da * k) / arcSteps;
+      out.push([g.cx + Math.cos(ang) * g.radius, g.cy + Math.sin(ang) * g.radius]);
+    }
+  };
+
+  const n = dense.length;
+  for (let i = 0; i < n; i++) {
+    const curr = dense[i];
+    const next = dense[(i + 1) % n];
+    const currIn = curr.z >= 0;
+    const nextIn = next.z >= 0;
+
+    if (currIn) {
+      out.push([g.cx + curr.nx * g.radius, g.cy + curr.ny * g.radius]);
+    }
+
+    if (currIn !== nextIn) {
+      const t = curr.z / (curr.z - next.z);
+      let ix = curr.nx + (next.nx - curr.nx) * t;
+      let iy = curr.ny + (next.ny - curr.ny) * t;
+      const len = Math.hypot(ix, iy) || 1;
+      ix /= len;
+      iy /= len;
+
+      if (currIn && !nextIn) {
+        out.push([g.cx + ix * g.radius, g.cy + iy * g.radius]);
+        lastExitRim = [ix, iy];
+      } else if (!currIn && nextIn) {
+        if (lastExitRim) {
+          pushRimArc(lastExitRim, [ix, iy]);
+          lastExitRim = null;
+        } else {
+          firstEntryRim = [ix, iy];
+        }
+        out.push([g.cx + ix * g.radius, g.cy + iy * g.radius]);
+      }
+    }
+  }
+
+  if (lastExitRim && firstEntryRim) {
+    pushRimArc(lastExitRim, firstEntryRim);
+  }
+
+  return out;
+}
+
+/**
+ * Computes subtle altitude lift factor for an arched 3D great-circle route segment.
+ */
+export function getGlobeRouteAltitudeScale(
+  distanceKm: number,
+  frac: number
+): number {
+  const maxLift = Math.min(0.085, Math.max(0.012, (distanceKm / 18_000) * 0.08));
+  return 1 + maxLift * Math.sin(Math.PI * Math.max(0, Math.min(1, frac)));
+}
+
+/**
+ * Samples visible front-hemisphere runs of a 3D route arc with subtle altitude lift.
+ * Supports Northern Airspace southern detours naturally across the sphere.
+ */
+export function sampleGlobeRouteSegments(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+  useNorthernDetour: boolean,
+  g: GlobeTransform,
+  segments = 48
+): [number, number][][] {
+  const distKm = greatCircleDistanceKm(lat1, lon1, lat2, lon2);
+  const runs: [number, number][][] = [];
+  let current: [number, number][] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const frac = i / segments;
+    const [lon, lat] = interpolateRoutePath(lat1, lon1, lat2, lon2, useNorthernDetour, frac);
+    const alt = getGlobeRouteAltitudeScale(distKm, frac);
+    const pt = projectGlobe(lon, lat, g, alt);
+    // An elevated arc remains visible slightly behind cosC = 0 until obscured by the sphere limb (r^2 < 1)
+    const rimDist = Math.hypot(pt.nx * alt, pt.ny * alt);
+    const visible = pt.cosC >= 0 || rimDist >= 0.995;
+
+    if (visible) {
+      current.push([pt.x, pt.y]);
+    } else if (current.length > 0) {
+      if (current.length >= 2) runs.push(current);
+      current = [];
+    }
+  }
+  if (current.length >= 2) runs.push(current);
+  return runs;
+}
+
+/**
+ * Projects a moving aircraft along its 3D altitude-lifted route with exact screen-space tangent heading.
+ */
+export function projectGlobePointOnRoute(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+  useNorthernDetour: boolean,
+  frac: number,
+  g: GlobeTransform
+): { x: number; y: number; heading: number; visible: boolean } {
+  const distKm = greatCircleDistanceKm(lat1, lon1, lat2, lon2);
+  const f1 = Math.max(0, Math.min(1, frac));
+  const f2 = Math.min(1, f1 + 0.015);
+  const [lonA, latA] = interpolateRoutePath(lat1, lon1, lat2, lon2, useNorthernDetour, f1);
+  const [lonB, latB] = interpolateRoutePath(lat1, lon1, lat2, lon2, useNorthernDetour, f2);
+  const alt1 = getGlobeRouteAltitudeScale(distKm, f1);
+  const alt2 = getGlobeRouteAltitudeScale(distKm, f2);
+  const p1 = projectGlobe(lonA, latA, g, alt1);
+  const p2 = projectGlobe(lonB, latB, g, alt2);
+  const rimDist = Math.hypot(p1.nx * alt1, p1.ny * alt1);
+  return {
+    x: p1.x,
+    y: p1.y,
+    heading: Math.atan2(p2.y - p1.y, p2.x - p1.x),
+    visible: p1.cosC >= -0.02 || rimDist >= 1.0,
+  };
+}
+
+/**
+ * Computes the subsolar [lon, lat] position tied to the in-game calendar & continuous clock
+ * so the 3D globe's twilight terminator glides naturally across hemispheres.
+ */
+export function getSolarSubpoint(
+  month: number,
+  day: number,
+  simClock: number
+): { sunLon: number; sunLat: number } {
+  const dayOfYear = ((month - 1) * 30.4 + day) % 365;
+  // Realistic seasonal axial tilt (-23.4° in Dec southern summer, +23.4° in Jun northern summer)
+  const sunLat = -23.44 * Math.cos(((dayOfYear + 10) / 365) * Math.PI * 2);
+  // Start with evocative dusk-over-Pacific / dawn-over-Europe angle, advancing gently with simClock
+  const sunLon = normalizeLon(112 - simClock * 9.5);
+  return { sunLon, sunLat };
+}
+
+/**
+ * Cosine of the solar zenith angle at (lon, lat): > 0 is daylight, < 0 is night hemisphere.
+ */
+export function computeSolarDot(
+  lon: number,
+  lat: number,
+  sunLon: number,
+  sunLat: number
+): number {
+  const p = lat * DEG_TO_RAD;
+  const sp = sunLat * DEG_TO_RAD;
+  const dL = (lon - sunLon) * DEG_TO_RAD;
+  return Math.sin(p) * Math.sin(sp) + Math.cos(p) * Math.cos(sp) * Math.cos(dL);
+}
+
+/**
+ * Computes a smooth spherical centroid [lon, lat] for a list of geographic coordinates
+ * (used to centre the 3D globe and Dispatch Poster on the player's active network).
+ */
+export function computeSphericalCentroid(
+  coords: { lat: number; lon: number; weight?: number }[],
+  fallback: { lon: number; lat: number } = { lon: 145, lat: -26 }
+): { lon: number; lat: number } {
+  if (coords.length === 0) return fallback;
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  for (const c of coords) {
+    const w = c.weight ?? 1;
+    const phi = c.lat * DEG_TO_RAD;
+    const lam = c.lon * DEG_TO_RAD;
+    x += w * Math.cos(phi) * Math.cos(lam);
+    y += w * Math.cos(phi) * Math.sin(lam);
+    z += w * Math.sin(phi);
+  }
+  const len = Math.hypot(x, y, z);
+  if (len < 1e-4) return fallback;
+  return {
+    lon: normalizeLon(Math.atan2(y, x) * RAD_TO_DEG),
+    lat: clampGlobeLat(Math.asin(Math.max(-1, Math.min(1, z / len))) * RAD_TO_DEG),
+  };
+}

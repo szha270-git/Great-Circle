@@ -13,15 +13,24 @@ import {
   GLOBAL_GATEWAY_CODES,
 } from '../sim/catalog';
 import {
+  clampGlobeLat,
+  createGlobeTransform,
   createMapTransform,
   distanceToPolyline,
   interpolateRoutePath,
+  normalizeLon,
   project,
+  projectGlobe,
+  sampleGlobeRouteSegments,
   sampleGreatCircleScreen,
   sampleRangeRingScreen,
   sampleRoutePathScreen,
 } from '../sim/geo';
-import type { MapTransform } from '../sim/geo';
+import type { GlobeTransform, MapTransform } from '../sim/geo';
+import {
+  getNetworkGlobeCenter,
+  renderMattePaperGlobe,
+} from '../sim/globeRender';
 import { triggerMagneticSnapHaptic } from '../sim/native';
 import {
   calculateDirectODDemand,
@@ -70,6 +79,7 @@ interface DragState {
   snapTargetCode: string | null;
   snapAtMs: number;
   panStart: { x: number; y: number };
+  globeStart: { lon: number; lat: number };
 }
 
 interface PlaneHitBox {
@@ -235,6 +245,18 @@ export function MapCanvas({
     lastY: 0,
     lastTs: 0,
   });
+  const globeRotationRef = useRef({ lon: 144, lat: -22 });
+  const globeTransformRef = useRef<GlobeTransform>(
+    createGlobeTransform(1280, 720, 144, -22, 1)
+  );
+  const globeSpinInertiaRef = useRef({ vLon: 0, vLat: 0, active: false });
+  const globeDragVelRef = useRef({
+    vLon: 0,
+    vLat: 0,
+    lastX: 0,
+    lastY: 0,
+    lastTs: 0,
+  });
   const lastLabelBoxesJsonRef = useRef('');
 
   useEffect(() => {
@@ -245,6 +267,10 @@ export function MapCanvas({
     showRivalsRef.current = showRivals;
     if (viewModeRef.current !== viewMode || zoomRef.current !== zoom) {
       inertiaRef.current.active = false;
+      globeSpinInertiaRef.current.active = false;
+    }
+    if (viewMode === 'globe' && viewModeRef.current !== 'globe') {
+      globeRotationRef.current = getNetworkGlobeCenter(state);
     }
     viewModeRef.current = viewMode;
     zoomRef.current = zoom;
@@ -255,6 +281,7 @@ export function MapCanvas({
     reduceMotionRef.current = reduceMotion;
     if (reduceMotion) {
       inertiaRef.current.active = false;
+      globeSpinInertiaRef.current.active = false;
     }
     onPanChangeRef.current = onPanChange;
   }, [
@@ -289,6 +316,7 @@ export function MapCanvas({
     snapTargetCode: null,
     snapAtMs: 0,
     panStart: { x: 0, y: 0 },
+    globeStart: { lon: 144, lat: -22 },
   });
 
   // Main 60fps Canvas render loop
@@ -340,7 +368,7 @@ export function MapCanvas({
 
       // Damped native-grade pan momentum on touch flick (disabled under Reduce motion)
       if (inertiaRef.current.active) {
-        if (calmMotion || drag.mode !== 'none') {
+        if (calmMotion || drag.mode !== 'none' || curViewMode === 'globe') {
           inertiaRef.current.active = false;
         } else {
           const dtMs = dt * 1000;
@@ -377,6 +405,108 @@ export function MapCanvas({
       const rect = canvas.getBoundingClientRect();
       const width = rect.width;
       const height = rect.height;
+      if (canvas.dataset.viewMode !== curViewMode) {
+        canvas.dataset.viewMode = curViewMode;
+      }
+
+      // 3D Matte-Paper Orthographic Globe Branch
+      if (curViewMode === 'globe') {
+        if (globeSpinInertiaRef.current.active) {
+          if (calmMotion || drag.mode !== 'none') {
+            globeSpinInertiaRef.current.active = false;
+          } else {
+            const dtMs = dt * 1000;
+            const rot = globeRotationRef.current;
+            const nextLat = clampGlobeLat(
+              rot.lat + globeSpinInertiaRef.current.vLat * dtMs
+            );
+            if (nextLat === -68 || nextLat === 68) {
+              globeSpinInertiaRef.current.vLat = 0;
+            }
+            globeRotationRef.current = {
+              lon: normalizeLon(rot.lon + globeSpinInertiaRef.current.vLon * dtMs),
+              lat: nextLat,
+            };
+            const damp = Math.pow(0.925, dtMs / 16.67);
+            globeSpinInertiaRef.current.vLon *= damp;
+            globeSpinInertiaRef.current.vLat *= damp;
+            if (
+              Math.hypot(
+                globeSpinInertiaRef.current.vLon,
+                globeSpinInertiaRef.current.vLat
+              ) < 0.004
+            ) {
+              globeSpinInertiaRef.current.active = false;
+            }
+          }
+        }
+
+        const g = createGlobeTransform(
+          width,
+          height,
+          globeRotationRef.current.lon,
+          globeRotationRef.current.lat,
+          zoomRef.current
+        );
+        globeTransformRef.current = g;
+
+        // Matte archival studio paper backdrop
+        ctx.fillStyle = COLORS.paperBg;
+        ctx.fillRect(0, 0, width, height);
+
+        const globeRes = renderMattePaperGlobe(ctx, {
+          state: st,
+          globe: g,
+          simClock: simClockRef.current,
+          ts,
+          selection: sel,
+          hoveredAirport: hoverAp,
+          hoveredRouteId: hoverRt,
+          focusedAircraftId: focusedAcId,
+          showRivals: showRivalsRef.current,
+          differentiateWithoutColour: diffColor,
+          reduceMotion: calmMotion,
+          dragOriginCode: drag.mode === 'route' ? drag.originCode : null,
+          dragSnapTargetCode: drag.mode === 'route' ? drag.snapTargetCode : null,
+          dragSnapAtMs: drag.snapAtMs,
+          dragCurrX: drag.currX,
+          dragCurrY: drag.currY,
+          dragMoved: drag.moved,
+        });
+
+        planeHitsRef.current = globeRes.planeHits;
+        edgeHitsRef.current = [];
+        const renderedCountStr = String(globeRes.planeHits.length);
+        if (canvas.dataset.renderedAircraftCount !== renderedCountStr) {
+          canvas.dataset.renderedAircraftCount = renderedCountStr;
+        }
+        const nextBoxJson = JSON.stringify(globeRes.labelBoxes);
+        if (nextBoxJson !== lastLabelBoxesJsonRef.current) {
+          lastLabelBoxesJsonRef.current = nextBoxJson;
+          canvas.dataset.labelBoxes = nextBoxJson;
+        }
+        const centerKey = `${Math.round(g.centerLon)},${Math.round(g.centerLat)}`;
+        if (canvas.dataset.globeCenter !== centerKey) {
+          canvas.dataset.globeCenter = centerKey;
+        }
+
+        // Subtle archival globe coordinate & spin hint badge
+        const isPhoneLandscape = height <= 500 && width > height;
+        const readoutY = isPhoneLandscape ? 64 : width <= 768 ? 104 : 80;
+        const latStr = `${Math.abs(Math.round(g.centerLat))}°${g.centerLat >= 0 ? 'N' : 'S'}`;
+        const lonStr = `${Math.abs(Math.round(g.centerLon))}°${g.centerLon >= 0 ? 'E' : 'W'}`;
+        ctx.save();
+        ctx.font = '600 9.5px "IBM Plex Mono", monospace';
+        ctx.fillStyle = 'rgba(30, 34, 38, 0.48)';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`3D GLOBE · ${latStr} ${lonStr}`, isPhoneLandscape ? 18 : 16, readoutY);
+        ctx.restore();
+
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+
       const t = createMapTransform(
         width,
         height,
@@ -386,9 +516,6 @@ export function MapCanvas({
         curViewMode
       );
       transformRef.current = t;
-      if (canvas.dataset.viewMode !== curViewMode) {
-        canvas.dataset.viewMode = curViewMode;
-      }
 
       // 1. Archival Paper Fill
       ctx.fillStyle = COLORS.paperBg;
@@ -2225,6 +2352,7 @@ export function MapCanvas({
       snapTargetCode: null,
       snapAtMs: 0,
       panStart: { ...panRef.current },
+      globeStart: { ...globeRotationRef.current },
     };
   };
 
@@ -2236,6 +2364,7 @@ export function MapCanvas({
     unlockedOnly = false
   ): string | null => {
     const t = transformRef.current;
+    const g = globeTransformRef.current;
     const curView = viewModeRef.current;
     const apacUnlocked = stateRef.current.apacUnlocked;
     const globalUnlocked = stateRef.current.globalUnlocked;
@@ -2248,7 +2377,16 @@ export function MapCanvas({
       if (curView === 'apac' && spec.isGlobalGateway) continue;
       if (unlockedOnly && spec.isApacGateway && !apacUnlocked) continue;
       if (unlockedOnly && spec.isGlobalGateway && !globalUnlocked) continue;
-      const [ax, ay] = project(spec.lon, spec.lat, t);
+      let ax: number;
+      let ay: number;
+      if (curView === 'globe') {
+        const pt = projectGlobe(spec.lon, spec.lat, g, 1);
+        if (pt.cosC < 0.02) continue;
+        ax = pt.x;
+        ay = pt.y;
+      } else {
+        [ax, ay] = project(spec.lon, spec.lat, t);
+      }
       const d = Math.hypot(px - ax, py - ay);
       if (d < bestDist) {
         bestDist = d;
@@ -2289,6 +2427,8 @@ export function MapCanvas({
 
   const findRouteAt = (px: number, py: number, radius = 11): string | null => {
     const t = transformRef.current;
+    const g = globeTransformRef.current;
+    const curView = viewModeRef.current;
     const st = stateRef.current;
     let best: string | null = null;
     let bestDist = radius;
@@ -2299,11 +2439,22 @@ export function MapCanvas({
       const useDetour = Boolean(
         route.crossesNorthernAirspace && st.northernAirspacePolicy === 'avoid'
       );
-      const pts = sampleRoutePathScreen(a.lat, a.lon, b.lat, b.lon, t, useDetour, 28);
-      const d = distanceToPolyline(px, py, pts);
-      if (d < bestDist) {
-        bestDist = d;
-        best = route.id;
+      if (curView === 'globe') {
+        const runs = sampleGlobeRouteSegments(a.lat, a.lon, b.lat, b.lon, useDetour, g, 32);
+        for (const pts of runs) {
+          const d = distanceToPolyline(px, py, pts);
+          if (d < bestDist) {
+            bestDist = d;
+            best = route.id;
+          }
+        }
+      } else {
+        const pts = sampleRoutePathScreen(a.lat, a.lon, b.lat, b.lon, t, useDetour, 28);
+        const d = distanceToPolyline(px, py, pts);
+        if (d < bestDist) {
+          bestDist = d;
+          best = route.id;
+        }
       }
     }
     return best;
@@ -2316,7 +2467,7 @@ export function MapCanvas({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!stateRef.current.started) return;
-    // Interrupt any active inertial pan glide cleanly on new touch/click
+    // Interrupt any active inertial pan or globe spin cleanly on new touch/click
     if (inertiaRef.current.active) {
       inertiaRef.current.active = false;
       onPanChange({
@@ -2324,6 +2475,7 @@ export function MapCanvas({
         y: Math.round(panRef.current.y),
       });
     }
+    globeSpinInertiaRef.current.active = false;
 
     const { x, y } = getPointerXY(e);
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -2349,62 +2501,73 @@ export function MapCanvas({
 
     const isTouch = e.pointerType === 'touch';
 
-    // Tapping an APAC/Global edge-of-map directional marker switches to that view and inspects the route
-    const edgeHit = findEdgeMarkerAt(x, y, isTouch);
-    if (edgeHit) {
-      const targetView: MapViewMode = GLOBAL_GATEWAY_CODES.has(edgeHit.gatewayCode)
-        ? 'global'
-        : 'apac';
-      onSwitchViewMode(targetView);
-      onSelect({ type: 'route', id: edgeHit.routeId });
-      return;
-    }
-
-    // Generous >=44x44px touch target diameter (radius 28px = 56px diameter on touch)
-    const airportCode = findAirportAt(x, y, isTouch ? 28 : 22);
-    if (airportCode) {
-      const apSpec = AIRPORTS_BY_CODE[airportCode];
-      if (
-        (apSpec?.isApacGateway && !stateRef.current.apacUnlocked) ||
-        (apSpec?.isGlobalGateway && !stateRef.current.globalUnlocked)
-      ) {
-        onSelect({ type: 'airport', code: airportCode });
+    if (viewModeRef.current !== 'globe') {
+      // Tapping an APAC/Global edge-of-map directional marker switches to that view and inspects the route
+      const edgeHit = findEdgeMarkerAt(x, y, isTouch);
+      if (edgeHit) {
+        const targetView: MapViewMode = GLOBAL_GATEWAY_CODES.has(edgeHit.gatewayCode)
+          ? 'global'
+          : 'apac';
+        onSwitchViewMode(targetView);
+        onSelect({ type: 'route', id: edgeHit.routeId });
         return;
       }
-      dragRef.current = {
-        mode: 'route',
-        originCode: airportCode,
-        startX: x,
-        startY: y,
-        currX: x,
-        currY: y,
-        moved: false,
-        snapTargetCode: null,
-        snapAtMs: 0,
-        panStart: { ...panRef.current },
-      };
-      return;
+
+      // Generous >=44x44px touch target diameter (radius 28px = 56px diameter on touch)
+      const airportCode = findAirportAt(x, y, isTouch ? 28 : 22);
+      if (airportCode) {
+        const apSpec = AIRPORTS_BY_CODE[airportCode];
+        if (
+          (apSpec?.isApacGateway && !stateRef.current.apacUnlocked) ||
+          (apSpec?.isGlobalGateway && !stateRef.current.globalUnlocked)
+        ) {
+          onSelect({ type: 'airport', code: airportCode });
+          return;
+        }
+        dragRef.current = {
+          mode: 'route',
+          originCode: airportCode,
+          startX: x,
+          startY: y,
+          currX: x,
+          currY: y,
+          moved: false,
+          snapTargetCode: null,
+          snapAtMs: 0,
+          panStart: { ...panRef.current },
+          globeStart: { ...globeRotationRef.current },
+        };
+        return;
+      }
+
+      // Check plane or route before falling back to map pan
+      const plane = findPlaneAt(x, y, isTouch ? 24 : 15);
+      if (plane) {
+        onSelect({ type: 'route', id: plane.routeId });
+        return;
+      }
+
+      const routeId = findRouteAt(x, y, isTouch ? 20 : 12);
+      if (routeId) {
+        onSelect({ type: 'route', id: routeId });
+        return;
+      }
     }
 
-    // Check plane or route before falling back to map pan
-    const plane = findPlaneAt(x, y, isTouch ? 24 : 15);
-    if (plane) {
-      onSelect({ type: 'route', id: plane.routeId });
-      return;
-    }
-
-    const routeId = findRouteAt(x, y, isTouch ? 20 : 12);
-    if (routeId) {
-      onSelect({ type: 'route', id: routeId });
-      return;
-    }
-
+    const now = performance.now();
     panVelocityRef.current = {
       vx: 0,
       vy: 0,
       lastX: x,
       lastY: y,
-      lastTs: performance.now(),
+      lastTs: now,
+    };
+    globeDragVelRef.current = {
+      vLon: 0,
+      vLat: 0,
+      lastX: x,
+      lastY: y,
+      lastTs: now,
     };
     dragRef.current = {
       mode: 'pan',
@@ -2417,6 +2580,7 @@ export function MapCanvas({
       snapTargetCode: null,
       snapAtMs: 0,
       panStart: { ...panRef.current },
+      globeStart: { ...globeRotationRef.current },
     };
   };
 
@@ -2427,7 +2591,7 @@ export function MapCanvas({
       activePointersRef.current.set(e.pointerId, { x, y });
     }
 
-    // Handle active two-finger pinch-zoom + pan
+    // Handle active two-finger pinch-zoom (+ pan in flat views)
     if (activePointersRef.current.size === 2 && pinchStartRef.current) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -2437,13 +2601,15 @@ export function MapCanvas({
 
       const nextZoom = Math.max(
         0.85,
-        Math.min(2.8, Number((ps.zoom * (dist / ps.dist)).toFixed(2)))
+        Math.min(2.6, Number((ps.zoom * (dist / ps.dist)).toFixed(2)))
       );
       onZoomChange(nextZoom);
-      onPanChange({
-        x: Math.max(-520, Math.min(520, ps.panX + (midX - ps.midX))),
-        y: Math.max(-360, Math.min(360, ps.panY + (midY - ps.midY))),
-      });
+      if (viewModeRef.current !== 'globe') {
+        onPanChange({
+          x: Math.max(-520, Math.min(520, ps.panX + (midX - ps.midX))),
+          y: Math.max(-360, Math.min(360, ps.panY + (midY - ps.midY))),
+        });
+      }
       return;
     }
 
@@ -2477,24 +2643,44 @@ export function MapCanvas({
       }
       if (drag.moved) {
         const now = performance.now();
-        const pv = panVelocityRef.current;
-        const dtMs = Math.max(4, now - pv.lastTs);
-        const instVx = (x - pv.lastX) / dtMs;
-        const instVy = (y - pv.lastY) / dtMs;
-        // Exponentially smoothed velocity for silk-smooth flick inertia
-        pv.vx = pv.vx * 0.45 + instVx * 0.55;
-        pv.vy = pv.vy * 0.45 + instVy * 0.55;
-        pv.lastX = x;
-        pv.lastY = y;
-        pv.lastTs = now;
+        if (viewModeRef.current === 'globe') {
+          const degPerPx =
+            (180 / Math.PI) / Math.max(80, globeTransformRef.current.radius);
+          const gv = globeDragVelRef.current;
+          const dtMs = Math.max(4, now - gv.lastTs);
+          const instVLon = (-(x - gv.lastX) * degPerPx) / dtMs;
+          const instVLat = ((y - gv.lastY) * degPerPx) / dtMs;
+          gv.vLon = gv.vLon * 0.45 + instVLon * 0.55;
+          gv.vLat = gv.vLat * 0.45 + instVLat * 0.55;
+          gv.lastX = x;
+          gv.lastY = y;
+          gv.lastTs = now;
 
-        const nextPan = {
-          x: Math.max(-520, Math.min(520, drag.panStart.x + dx)),
-          y: Math.max(-360, Math.min(360, drag.panStart.y + dy)),
-        };
-        panRef.current = nextPan;
-        onPanChange(nextPan);
-        e.currentTarget.style.cursor = 'grabbing';
+          globeRotationRef.current = {
+            lon: normalizeLon(drag.globeStart.lon - dx * degPerPx),
+            lat: clampGlobeLat(drag.globeStart.lat + dy * degPerPx),
+          };
+          e.currentTarget.style.cursor = 'grabbing';
+        } else {
+          const pv = panVelocityRef.current;
+          const dtMs = Math.max(4, now - pv.lastTs);
+          const instVx = (x - pv.lastX) / dtMs;
+          const instVy = (y - pv.lastY) / dtMs;
+          // Exponentially smoothed velocity for silk-smooth flick inertia
+          pv.vx = pv.vx * 0.45 + instVx * 0.55;
+          pv.vy = pv.vy * 0.45 + instVy * 0.55;
+          pv.lastX = x;
+          pv.lastY = y;
+          pv.lastTs = now;
+
+          const nextPan = {
+            x: Math.max(-520, Math.min(520, drag.panStart.x + dx)),
+            y: Math.max(-360, Math.min(360, drag.panStart.y + dy)),
+          };
+          panRef.current = nextPan;
+          onPanChange(nextPan);
+          e.currentTarget.style.cursor = 'grabbing';
+        }
       }
       return;
     }
@@ -2543,19 +2729,51 @@ export function MapCanvas({
         }
       } else if (drag.mode === 'pan') {
         if (!drag.moved) {
-          onSelect(null);
-        } else if (!reduceMotionRef.current && e.pointerType === 'touch') {
-          const pv = panVelocityRef.current;
-          const ageMs = performance.now() - pv.lastTs;
-          const speed = Math.hypot(pv.vx, pv.vy);
-          if (ageMs < 95 && speed > 0.12) {
-            const maxSpeed = 2.1;
-            const scale = speed > maxSpeed ? maxSpeed / speed : 1;
-            inertiaRef.current = {
-              vx: pv.vx * scale,
-              vy: pv.vy * scale,
-              active: true,
-            };
+          if (viewModeRef.current === 'globe') {
+            const { x, y } = getPointerXY(e);
+            const isTouch = e.pointerType === 'touch';
+            const airportCode = findAirportAt(x, y, isTouch ? 26 : 18);
+            if (airportCode) {
+              onSelect({ type: 'airport', code: airportCode });
+            } else {
+              const plane = findPlaneAt(x, y, isTouch ? 22 : 14);
+              if (plane) {
+                onSelect({ type: 'route', id: plane.routeId });
+              } else {
+                const routeId = findRouteAt(x, y, isTouch ? 18 : 11);
+                onSelect(routeId ? { type: 'route', id: routeId } : null);
+              }
+            }
+          } else {
+            onSelect(null);
+          }
+        } else if (!reduceMotionRef.current) {
+          if (viewModeRef.current === 'globe') {
+            const gv = globeDragVelRef.current;
+            const ageMs = performance.now() - gv.lastTs;
+            const speed = Math.hypot(gv.vLon, gv.vLat);
+            if (ageMs < 95 && speed > 0.015) {
+              const maxDegPerMs = 0.24;
+              const scale = speed > maxDegPerMs ? maxDegPerMs / speed : 1;
+              globeSpinInertiaRef.current = {
+                vLon: gv.vLon * scale,
+                vLat: gv.vLat * scale,
+                active: true,
+              };
+            }
+          } else if (e.pointerType === 'touch') {
+            const pv = panVelocityRef.current;
+            const ageMs = performance.now() - pv.lastTs;
+            const speed = Math.hypot(pv.vx, pv.vy);
+            if (ageMs < 95 && speed > 0.12) {
+              const maxSpeed = 2.1;
+              const scale = speed > maxSpeed ? maxSpeed / speed : 1;
+              inertiaRef.current = {
+                vx: pv.vx * scale,
+                vy: pv.vy * scale,
+                active: true,
+              };
+            }
           }
         }
       }
@@ -2573,12 +2791,14 @@ export function MapCanvas({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     inertiaRef.current.active = false;
+    globeSpinInertiaRef.current.active = false;
     resetDrag();
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     if (!stateRef.current.started) return;
     inertiaRef.current.active = false;
+    globeSpinInertiaRef.current.active = false;
     const delta = e.deltaY > 0 ? -0.14 : 0.14;
     const next = Math.max(0.85, Math.min(2.6, Number((zoomRef.current + delta).toFixed(2))));
     onZoomChange(next);

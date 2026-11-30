@@ -4593,4 +4593,158 @@ button:focus-visible {
   }
 }
 
+/* 4-Segment Scope Switcher (ANZ | APAC | GLOBAL | 3D) on Compact Mobile */
+@media (max-width: 680px) {
+  .dock-action-btn {
+    min-height: 44px;
+    height: 46px;
+    padding: 0 6px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+
+  .dock-view-segment {
+    height: 46px;
+    min-height: 46px;
+    padding: 1px;
+    gap: 1.5px;
+    grid-template-columns: 0.96fr 1.08fr 1.28fr 0.88fr;
+  }
+
+  .dock-view-segment .view-toggle-btn {
+    min-height: 44px;
+    height: 44px;
+    font-size: 9.5px;
+    padding: 0 2px;
+    letter-spacing: 0.01em;
+  }
+}
+
+/* Airline Dispatch Poster Modal & Share Triggers */
+.manual-menu-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.logbook-poster-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: rgba(181, 137, 58, 0.2);
+  border: 1px solid var(--flap-amber);
+  color: var(--flap-amber);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.logbook-poster-btn:hover {
+  background: var(--flap-amber);
+  color: var(--board-chassis);
+}
+
+.poster-sheet {
+  width: 540px;
+  max-width: 100%;
+  max-height: min(92dvh, 840px);
+  background: var(--paper-surface);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 60px rgba(18, 20, 22, 0.36);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.poster-body {
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.poster-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.poster-mode-switch {
+  width: 100%;
+}
+
+.poster-preview-frame {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--paper-land);
+  border: 1px solid var(--paper-border-strong);
+}
+
+.poster-preview-img {
+  display: block;
+  width: 100%;
+  max-width: 390px;
+  max-height: 54dvh;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 10px 26px rgba(30, 34, 38, 0.18);
+}
+
+.poster-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.poster-share-btn {
+  min-height: 44px;
+  padding: 0 18px;
+  font-size: 13px;
+  justify-content: center;
+}
+
+@media (max-width: 680px) {
+  .poster-body {
+    padding: 12px;
+  }
+  .poster-footer-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .poster-share-btn {
+    width: 100%;
+  }
+  .manual-menu-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .manual-menu-actions button {
+    justify-content: center;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .poster-sheet {
+    max-height: calc(100dvh - 18px);
+  }
+  .poster-preview-img {
+    max-height: 44dvh;
+  }
+}
+
 

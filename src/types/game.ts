@@ -14,7 +14,7 @@ export type CountryCode =
   | 'DE'
   | 'US'
   | 'CA';
-export type MapViewMode = 'anz' | 'apac' | 'global';
+export type MapViewMode = 'anz' | 'apac' | 'global' | 'globe';
 export type GlobalGatewayRegion = 'middle-east' | 'europe' | 'north-america';
 export type NorthernAirspacePolicy = 'avoid' | 'permit';
 export type SeasonProfile = 'standard' | 'ski-winter' | 'tropical-winter';
