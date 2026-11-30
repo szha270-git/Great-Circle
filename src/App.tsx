@@ -121,7 +121,9 @@ export default function App() {
   const [manualOpen, setManualOpen] = useState(false);
   const [showRivals, setShowRivals] = useState(true);
   const [rivalsLegendExpanded, setRivalsLegendExpanded] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth > 680 : true
+    typeof window !== 'undefined'
+      ? window.innerWidth > 680 && window.innerHeight > 500
+      : true
   );
   const [accessibility, setAccessibility] = useState<AccessibilitySettings>(() =>
     loadAccessibilitySettings()
@@ -208,6 +210,52 @@ export default function App() {
   // Configure native iOS StatusBar once on mount (safe no-op on web)
   useEffect(() => {
     void initNativeBridge();
+  }, []);
+
+  // Lock viewport scroll and resync canvas cleanly across iOS WKWebView orientation changes
+  useEffect(() => {
+    let settleTimer: number | null = null;
+    let rafId = 0;
+
+    const syncViewport = () => {
+      window.scrollTo(0, 0);
+      if (document.documentElement.scrollTop !== 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body.scrollTop !== 0) {
+        document.body.scrollTop = 0;
+      }
+      // Collapse rivals legend strip automatically in short phone-landscape to maximize map height
+      if (window.innerHeight <= 500 && window.innerWidth > window.innerHeight) {
+        setRivalsLegendExpanded(false);
+      }
+      window.dispatchEvent(new Event('greatcircle:viewport-sync'));
+    };
+
+    const handleOrientationOrViewport = () => {
+      syncViewport();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncViewport);
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+      }
+      settleTimer = window.setTimeout(syncViewport, 140);
+    };
+
+    window.addEventListener('orientationchange', handleOrientationOrViewport);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', handleOrientationOrViewport);
+    vv?.addEventListener('scroll', syncViewport);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+      }
+      window.removeEventListener('orientationchange', handleOrientationOrViewport);
+      vv?.removeEventListener('resize', handleOrientationOrViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+    };
   }, []);
 
   // Flush active run on background / pagehide so iOS Safari & WKWebView never lose progress

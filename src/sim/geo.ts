@@ -71,15 +71,18 @@ export function createMapTransform(
       ? APAC_COS_REF_LAT
       : ANZ_COS_REF_LAT;
 
-  const padX = Math.max(
-    14,
-    width * (viewMode === 'global' ? 0.02 : viewMode === 'apac' ? 0.035 : 0.045)
-  );
-  const padTop = width <= 768 ? 96 : 76; // clear single-row desktop or two-row mobile header
-  const padBottom = Math.max(44, height * 0.06);
+  const isPhoneLandscape = height <= 500 && width > height;
+  const padX = isPhoneLandscape
+    ? Math.max(26, width * (viewMode === 'global' ? 0.03 : 0.045))
+    : Math.max(
+        14,
+        width * (viewMode === 'global' ? 0.02 : viewMode === 'apac' ? 0.035 : 0.045)
+      );
+  const padTop = isPhoneLandscape ? 54 : width <= 768 ? 96 : 76; // clear single-row landscape/desktop or two-row portrait header
+  const padBottom = isPhoneLandscape ? 58 : Math.max(44, height * 0.06);
 
   const availW = Math.max(200, width - padX * 2);
-  const availH = Math.max(200, height - padTop - padBottom);
+  const availH = Math.max(160, height - padTop - padBottom);
 
   const spanX = (bounds.maxLon - bounds.minLon) * cosRefLat;
   const spanY = bounds.maxLat - bounds.minLat;

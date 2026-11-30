@@ -304,13 +304,24 @@ export function MapCanvas({
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
-      canvas.width = Math.round(rect.width * dpr);
-      canvas.height = Math.round(rect.height * dpr);
+      const targetW = Math.max(1, Math.round(rect.width * dpr));
+      const targetH = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
     resize();
     window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', resize);
+    window.addEventListener('greatcircle:viewport-sync', resize);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', resize);
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(canvas);
 
     const render = (ts: number) => {
       const dt = Math.min(0.05, (ts - lastTs) / 1000);
@@ -1624,8 +1635,9 @@ export function MapCanvas({
       const placedBoxes: PlacedLabelBox[] = [];
       const padX = 3;
       const padY = 2.5;
-      const topSafe = width <= 768 ? 102 : 70;
-      const bottomSafe = height - (width <= 768 ? 92 : 78);
+      const isPhoneLandscape = height <= 500 && width > height;
+      const topSafe = isPhoneLandscape ? 54 : width <= 768 ? 102 : 70;
+      const bottomSafe = height - (isPhoneLandscape ? 58 : width <= 768 ? 92 : 78);
       const labelScale = curViewMode === 'global' && zoomRef.current < 1.4 ? 0.86 : 1;
 
       const boxesOverlap = (
@@ -2124,8 +2136,8 @@ export function MapCanvas({
 
       // 9. Minimalist Cartographic Compass & Scale Bar
       ctx.save();
-      const compX = 36;
-      const compY = width <= 768 ? 114 : 98;
+      const compX = isPhoneLandscape ? 44 : 36;
+      const compY = isPhoneLandscape ? 74 : width <= 768 ? 114 : 98;
       ctx.strokeStyle = 'rgba(30, 34, 38, 0.35)';
       ctx.fillStyle = 'rgba(30, 34, 38, 0.45)';
       ctx.lineWidth = 1;
@@ -2155,7 +2167,7 @@ export function MapCanvas({
         t
       );
       const barPx = Math.max(40, Math.min(180, sx2 - sx1));
-      const scaleX = 66;
+      const scaleX = compX + 30;
       const scaleY = compY + 4;
       ctx.strokeStyle = 'rgba(30, 34, 38, 0.45)';
       ctx.lineWidth = 1.2;
@@ -2182,6 +2194,10 @@ export function MapCanvas({
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', resize);
+      window.removeEventListener('greatcircle:viewport-sync', resize);
+      vv?.removeEventListener('resize', resize);
+      ro?.disconnect();
       canvas.removeEventListener('touchmove', preventTouchScroll);
     };
   }, []);
