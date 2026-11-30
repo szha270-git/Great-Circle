@@ -26,12 +26,12 @@ export const APAC_BOUNDS = {
   maxLat: 41.5,
 };
 
-// Pacific/ANZ-centered Global atlas framing Europe (left), Middle East, Asia-Pacific & ANZ (center), and North America (right)
-// Longitudes < -25° unwrap by +360° so trans-Pacific & Kangaroo Route arcs stay unbroken!
+// Pacific/ANZ-centered Global atlas framing Europe & Africa (left), Middle East, Asia-Pacific & ANZ (center), and the Americas (right)
+// Longitudes < -25° unwrap by +360° so trans-Pacific, Kangaroo Route, and South Pacific arcs stay unbroken!
 export const GLOBAL_BOUNDS = {
   minLon: -25.0,
-  maxLon: 305.0,
-  minLat: -52.0,
+  maxLon: 332.0,
+  minLat: -62.5,
   maxLat: 75.0,
 };
 
@@ -370,6 +370,38 @@ export function sampleRoutePathScreen(
 }
 
 /**
+ * Returns true if two consecutive projected points jump across the -25°W wrap seam in flat GLOBAL view.
+ */
+export function isWrappedScreenJump(
+  ax: number,
+  bx: number,
+  transform: MapTransform
+): boolean {
+  if (transform.viewMode !== 'global') return false;
+  const thresholdPx = 140 * transform.cosRefLat * transform.scale;
+  return Math.abs(bx - ax) > thresholdPx;
+}
+
+/**
+ * Traces a screen-space polyline into a Canvas2D path, lifting the pen across any
+ * Atlantic wrap seam so transatlantic great-circle routes never draw horizontal streaks.
+ */
+export function traceProjectedPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: [number, number][],
+  transform: MapTransform
+): void {
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    if (i === 0 || isWrappedScreenJump(pts[i - 1][0], x, transform)) {
+      ctx.moveTo(x, y);
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+}
+
+/**
  * Interpolates [lon, lat] at `frac` in [0, 1] along either a direct great circle
  * or a distance-weighted Northern Airspace detour polyline so aircraft follow the visible arc.
  */
@@ -459,13 +491,15 @@ export function sampleRangeRingScreen(
 export function distanceToPolyline(
   px: number,
   py: number,
-  pts: [number, number][]
+  pts: [number, number][],
+  maxDx?: number
 ): number {
   let minDistSq = Infinity;
   for (let i = 0; i < pts.length - 1; i++) {
     const [x1, y1] = pts[i];
     const [x2, y2] = pts[i + 1];
     const dx = x2 - x1;
+    if (maxDx !== undefined && Math.abs(dx) > maxDx) continue;
     const dy = y2 - y1;
     const lenSq = dx * dx + dy * dy;
     let t = 0;

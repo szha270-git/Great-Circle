@@ -13,6 +13,7 @@ import {
   MAINTENANCE_POLICY_CONFIG,
   MONTH_NAMES,
   SERVICE_TIER_CONFIG,
+  SOUTH_AMERICA_CODES,
   formatMoneyCompact,
   getAircraftBellyCargoTonnes,
   getAircraftDailyHoursLimit,
@@ -915,13 +916,20 @@ export function getRouteSeasonProfile(
 ): RouteSeasonProfile {
   const key = routeKey(a.code, b.code);
 
-  // Southern Winter (Jun-Aug): Ski surge in ZQN & CHC, warm escapes to CNS/DRW/OOL/NAN/DPS
+  // Southern Winter (Jun-Aug): Ski surge in ZQN, CHC & Andean SCL; warm escapes to CNS/DRW/OOL/NAN/DPS
   if (month >= 6 && month <= 8) {
     if (a.code === 'ZQN' || b.code === 'ZQN') {
       return {
         demandMultiplier: 1.42,
         yieldMultiplier: 1.16,
         label: 'Winter ski peak +42%',
+      };
+    }
+    if (a.code === 'SCL' || b.code === 'SCL') {
+      return {
+        demandMultiplier: 1.38,
+        yieldMultiplier: 1.13,
+        label: 'Andean ski peak +38%',
       };
     }
     if (a.code === 'CHC' || b.code === 'CHC') {
@@ -958,13 +966,23 @@ export function getRouteSeasonProfile(
     }
   }
 
-  // Southern Summer (Dec-Feb): coastal/Tasman/APAC holiday peak + mild Jan lull on pure business trunks
+  // Southern Summer (Dec-Feb): coastal/Tasman/APAC/South America holiday & Northern Winter escape peak + mild Jan lull on pure business trunks
   if (month === 12 || month === 1 || month === 2) {
     if (month === 1 && JAN_BUSINESS_TRUNK_KEYS.has(key)) {
       return {
         demandMultiplier: 0.9,
         yieldMultiplier: 0.94,
         label: 'Jan business lull -10%',
+      };
+    }
+    if (SOUTH_AMERICA_CODES.has(a.code) || SOUTH_AMERICA_CODES.has(b.code)) {
+      const isPeakMonth = month === 12 || month === 1;
+      return {
+        demandMultiplier: isPeakMonth ? 1.36 : 1.24,
+        yieldMultiplier: isPeakMonth ? 1.13 : 1.07,
+        label: isPeakMonth
+          ? 'Southern summer peak +36%'
+          : 'Southern summer lift +24%',
       };
     }
     if (a.country !== b.country) {
@@ -1016,6 +1034,9 @@ export function getAirportSeasonSummary(
     if (spec.code === 'ZQN') {
       return { label: 'Winter ski peak +42%', tone: 'amber' };
     }
+    if (spec.code === 'SCL') {
+      return { label: 'Andean ski peak +38%', tone: 'amber' };
+    }
     if (spec.code === 'CHC') {
       return { label: 'Winter ski surge +36%', tone: 'amber' };
     }
@@ -1032,6 +1053,15 @@ export function getAirportSeasonSummary(
   if (month === 12 || month === 1 || month === 2) {
     if (month === 1 && (spec.code === 'CBR' || spec.code === 'MEL')) {
       return { label: 'Jan business lull -10% (trunks)', tone: 'neutral' };
+    }
+    if (SOUTH_AMERICA_CODES.has(spec.code)) {
+      return {
+        label:
+          month === 2
+            ? 'Southern summer lift +24%'
+            : 'Southern summer peak +36%',
+        tone: 'amber',
+      };
     }
     if (spec.isApacGateway) {
       return {
@@ -4094,7 +4124,7 @@ export function openRouteAction(
         ...state,
         notices: pushNotice(
           state.notices,
-          'Global gateways locked — acquire a long-haul widebody (A330-900neo, B787-9, A350-900, or A380-800) to unlock Europe, Middle East & North America.',
+          'Global gateways locked — acquire a long-haul widebody (A330-900neo, B787-9, A350-900, or A380-800) to unlock Europe, Middle East, North America & South America.',
           'warn'
         ),
       },
@@ -4935,6 +4965,9 @@ function getAirportTagTier(code: string): number {
   if (spec.globalRegion === 'middle-east') return 2; // Middle East stopover
   if (spec.globalRegion === 'north-america') {
     return code === 'JFK' ? 3 : 2; // LAX/SFO/YVR stopover -> JFK gateway
+  }
+  if (spec.globalRegion === 'south-america') {
+    return code === 'SCL' ? 2 : 3; // SCL Andean stopover -> EZE/GRU gateway
   }
   return 3; // Europe (LHR/CDG/FRA)
 }

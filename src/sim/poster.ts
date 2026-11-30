@@ -16,6 +16,7 @@ import {
   createMapTransform,
   project,
   sampleRoutePathScreen,
+  traceProjectedPolyline,
 } from './geo';
 import {
   GLOBE_COLORS,
@@ -186,10 +187,7 @@ function renderFlatMapPlate(
     );
     const pts = sampleRoutePathScreen(a.lat, a.lon, b.lat, b.lon, t, useDetour, 44);
     ctx.beginPath();
-    pts.forEach(([x, y], idx) => {
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
+    traceProjectedPolyline(ctx, pts, t);
     ctx.lineCap = 'round';
     if (route.aircraftIds.length === 0) {
       ctx.setLineDash([7, 6]);
@@ -241,8 +239,8 @@ function renderFlatMapPlate(
       34
     );
     ctx.beginPath();
-    pts1.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
-    pts2.forEach(([x, y], idx) => (idx > 0 ? ctx.lineTo(x, y) : undefined));
+    traceProjectedPolyline(ctx, pts1, t);
+    traceProjectedPolyline(ctx, pts2, t);
     ctx.strokeStyle = '#B5893A';
     ctx.lineWidth = 5.2;
     ctx.stroke();

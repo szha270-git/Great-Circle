@@ -13,9 +13,16 @@ export type CountryCode =
   | 'FR'
   | 'DE'
   | 'US'
-  | 'CA';
+  | 'CA'
+  | 'CL'
+  | 'AR'
+  | 'BR';
 export type MapViewMode = 'anz' | 'apac' | 'global' | 'globe';
-export type GlobalGatewayRegion = 'middle-east' | 'europe' | 'north-america';
+export type GlobalGatewayRegion =
+  | 'middle-east'
+  | 'europe'
+  | 'north-america'
+  | 'south-america';
 export type NorthernAirspacePolicy = 'avoid' | 'permit';
 export type SeasonProfile = 'standard' | 'ski-winter' | 'tropical-winter';
 export type AircraftCategory =

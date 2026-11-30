@@ -268,6 +268,52 @@ export function CityStampSvg({
             <line x1="18" y1="57" x2="82" y2="57" />
           </g>
         );
+      case 'stamp-scl':
+        // Santiago snow-capped Andes Cordillera & soaring condor silhouette
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="18,57 32,37 42,46 53,26 65,44 74,34 82,57" />
+            <polyline points="47,35 53,38 58,34" strokeWidth="1.5" />
+            <polyline points="28,43 32,45 36,42" strokeWidth="1.4" />
+            {/* Soaring Andean condor above the ridge */}
+            <path d="M27 28 Q33 23 38 28 Q43 23 49 28" strokeWidth="1.7" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+            <line x1="28" y1="62" x2="72" y2="62" strokeWidth="1.5" strokeDasharray="3 3" />
+          </g>
+        );
+      case 'stamp-eze':
+        // Buenos Aires Obelisco spire, sun rays & Río de la Plata waterlines
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="50,18 46.5,25 53.5,25" />
+            <polygon points="46.5,25 53.5,25 55.5,57 44.5,57" />
+            <line x1="50" y1="25" x2="50" y2="57" strokeWidth="1.2" opacity="0.55" />
+            {/* Sol de Mayo horizon rays */}
+            <path d="M25 57 A25 25 0 0 1 39 36" strokeWidth="1.5" />
+            <path d="M75 57 A25 25 0 0 0 61 36" strokeWidth="1.5" />
+            <line x1="28" y1="36" x2="34" y2="41" strokeWidth="1.5" />
+            <line x1="72" y1="36" x2="66" y2="41" strokeWidth="1.5" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+            <path d="M23 63 Q36 60 50 63 T77 63" strokeWidth="1.6" />
+          </g>
+        );
+      case 'stamp-gru':
+        // São Paulo Octávio Frias X-shaped cable-stayed bridge & skyline
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            {/* Iconic X-pylon mast */}
+            <line x1="38" y1="57" x2="58" y2="21" strokeWidth="2.3" />
+            <line x1="62" y1="57" x2="42" y2="21" strokeWidth="2.3" />
+            {/* Sweeping fan stay cables */}
+            <line x1="46" y1="29" x2="22" y2="52" strokeWidth="1.25" />
+            <line x1="48" y1="34" x2="30" y2="52" strokeWidth="1.25" />
+            <line x1="54" y1="29" x2="78" y2="52" strokeWidth="1.25" />
+            <line x1="52" y1="34" x2="70" y2="52" strokeWidth="1.25" />
+            {/* Curved bridge deck & Pinheiros river line */}
+            <path d="M18 53 Q50 47 82 53" strokeWidth="2.2" />
+            <line x1="20" y1="58" x2="80" y2="58" strokeWidth="1.5" />
+          </g>
+        );
       case 'stamp-chc':
       default:
         // Christchurch cathedral spire & Canterbury plains compass

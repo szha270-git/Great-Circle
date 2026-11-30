@@ -715,6 +715,70 @@ export const CUBA: GeoPolygon = [
   [-82.5, 21.8],
 ];
 
+// South America mainland (Panama/Colombia -> Venezuela/Guianas -> Brazil bulge -> Río de la Plata -> Patagonia -> Chile/Peru/Ecuador)
+// All longitudes strictly < -25° so Pacific-centered unwrapLonForView(..., 'global') shifts uniformly without seam wraps.
+export const SOUTH_AMERICA_MAINLAND: GeoPolygon = [
+  [-78.0, 8.8],
+  [-75.5, 10.6],
+  [-71.6, 12.1],
+  [-67.2, 10.6],
+  [-61.8, 10.1],
+  [-57.5, 6.2],
+  [-51.8, 4.2],
+  [-49.5, 0.2],
+  [-44.2, -2.5],
+  [-38.5, -3.7],
+  [-34.8, -6.5],
+  [-34.9, -9.2],
+  [-38.5, -13.0],
+  [-39.2, -17.8],
+  [-41.0, -22.9],
+  [-44.5, -23.1],
+  [-46.6, -24.1],
+  [-48.5, -27.6],
+  [-52.0, -32.1],
+  [-53.6, -34.4],
+  [-56.2, -34.9],
+  [-58.4, -34.6],
+  [-56.8, -36.5],
+  [-57.6, -38.1],
+  [-62.1, -39.0],
+  [-65.0, -40.9],
+  [-63.8, -42.5],
+  [-65.3, -44.6],
+  [-67.5, -46.0],
+  [-65.8, -47.7],
+  [-68.4, -52.4],
+  [-71.2, -53.8],
+  [-73.8, -52.2],
+  [-75.2, -49.0],
+  [-74.5, -46.2],
+  [-73.6, -42.5],
+  [-73.2, -38.0],
+  [-71.6, -33.0],
+  [-71.4, -29.8],
+  [-70.5, -23.6],
+  [-70.4, -18.4],
+  [-75.2, -14.8],
+  [-77.2, -12.0],
+  [-79.6, -7.4],
+  [-81.3, -4.7],
+  [-80.1, -2.2],
+  [-80.9, -1.0],
+  [-79.9, 1.0],
+  [-77.9, 3.8],
+  [-77.7, 6.8],
+];
+
+export const TIERRA_DEL_FUEGO: GeoPolygon = [
+  [-70.6, -52.8],
+  [-68.3, -52.7],
+  [-65.2, -54.7],
+  [-67.3, -55.4],
+  [-70.8, -54.7],
+  [-71.5, -53.8],
+];
+
 export const GLOBAL_COASTLINES: GeoPolygon[] = [
   ...ANZ_COASTLINES,
   FIJI_VITI_LEVU,
@@ -741,6 +805,8 @@ export const GLOBAL_COASTLINES: GeoPolygon[] = [
   NORTH_AMERICA_MAINLAND,
   GREENLAND,
   CUBA,
+  SOUTH_AMERICA_MAINLAND,
+  TIERRA_DEL_FUEGO,
 ];
 
 /**

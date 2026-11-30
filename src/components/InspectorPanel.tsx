@@ -115,6 +115,8 @@ export function InspectorPanel({
         ? 'Europe Gateway'
         : spec.globalRegion === 'north-america'
         ? 'North America Gateway'
+        : spec.globalRegion === 'south-america'
+        ? 'South America Gateway'
         : 'Global Gateway';
 
     const runwaySummary =
@@ -189,7 +191,7 @@ export function InspectorPanel({
               <strong>Global Gateway Locked:</strong> Acquire a long-haul widebody
               (<strong>A330-900neo</strong>, <strong>B787-9</strong>,{' '}
               <strong>A350-900</strong>, or <strong>A380-800</strong>) to unlock
-              Europe, Middle East, and North America corridors.
+              Europe, Middle East, North America, and South America corridors.
               <button
                 type="button"
                 className="btn-primary"

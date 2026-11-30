@@ -25,6 +25,7 @@ import {
   sampleGreatCircleScreen,
   sampleRangeRingScreen,
   sampleRoutePathScreen,
+  traceProjectedPolyline,
 } from '../sim/geo';
 import type { GlobeTransform, MapTransform } from '../sim/geo';
 import {
@@ -529,10 +530,10 @@ export function MapCanvas({
       ctx.fillStyle = 'rgba(30, 34, 38, 0.25)';
 
       if (curViewMode === 'global') {
-        const globalLons = [0, 30, 60, 90, 120, 150, 180, -150, -120, -90, -60];
+        const globalLons = [0, 30, 60, 90, 120, 150, 180, -150, -120, -90, -60, -30];
         for (const lon of globalLons) {
           const [x1, y1] = project(lon, 74, t);
-          const [x2, y2] = project(lon, -51, t);
+          const [x2, y2] = project(lon, -62, t);
           ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
@@ -551,10 +552,10 @@ export function MapCanvas({
           }
         }
 
-        const globalLats = [60, 30, 0, -30];
+        const globalLats = [60, 30, 0, -30, -60];
         for (const lat of globalLats) {
           const [x1, y1] = project(-25, lat, t);
-          const [x2, y2] = project(-55, lat, t);
+          const [x2, y2] = project(-30, lat, t);
           ctx.beginPath();
           ctx.moveTo(Math.min(x1, 0), y1);
           ctx.lineTo(Math.max(x2, width), y2);
@@ -637,8 +638,9 @@ export function MapCanvas({
           ? [
               ['INDIAN OCEAN', 76.0, -24.0],
               ['NORTH PACIFIC', -168.0, 22.0],
-              ['SOUTH PACIFIC', -152.0, -26.0],
-              ['NORTH ATLANTIC', -42.0, 29.0],
+              ['SOUTH PACIFIC', -136.0, -28.0],
+              ['NORTH ATLANTIC', -44.0, 29.0],
+              ['SOUTH ATLANTIC', -36.0, -40.0],
               ['TASMAN SEA', 161.2, -37.5],
             ]
           : curViewMode === 'apac'
@@ -927,10 +929,7 @@ export function MapCanvas({
               : 1.7;
             ctx.setLineDash(diffColor ? [2.5, 4.5] : [4, 5]);
             ctx.beginPath();
-            pts.forEach(([x, y], idx) => {
-              if (idx === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            });
+            traceProjectedPolyline(ctx, pts, t);
             ctx.stroke();
             ctx.setLineDash([]);
             ctx.restore();
@@ -971,10 +970,7 @@ export function MapCanvas({
 
         ctx.save();
         ctx.beginPath();
-        pts.forEach(([x, y], idx) => {
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
+        traceProjectedPolyline(ctx, pts, t);
 
         // Subtle paper halo on selected/hovered arcs
         if (isSelected || isHovered) {
@@ -1141,13 +1137,8 @@ export function MapCanvas({
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
-        pts1.forEach(([x, y], idx) => {
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        pts2.forEach(([x, y], idx) => {
-          if (idx > 0) ctx.lineTo(x, y);
-        });
+        traceProjectedPolyline(ctx, pts1, t);
+        traceProjectedPolyline(ctx, pts2, t);
         ctx.stroke();
 
         // Inner dashed cream-gold braid / beads to distinguish a 1-stop through-flight
@@ -1238,10 +1229,7 @@ export function MapCanvas({
             ctx.lineWidth = 2.4;
             ctx.setLineDash([7, 5]);
             ctx.beginPath();
-            pts.forEach(([x, y], i) => {
-              if (i === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            });
+            traceProjectedPolyline(ctx, pts, t);
             ctx.stroke();
             ctx.setLineDash([]);
 
@@ -2450,7 +2438,9 @@ export function MapCanvas({
         }
       } else {
         const pts = sampleRoutePathScreen(a.lat, a.lon, b.lat, b.lon, t, useDetour, 28);
-        const d = distanceToPolyline(px, py, pts);
+        const maxDx =
+          curView === 'global' ? 140 * t.cosRefLat * t.scale : undefined;
+        const d = distanceToPolyline(px, py, pts, maxDx);
         if (d < bestDist) {
           bestDist = d;
           best = route.id;

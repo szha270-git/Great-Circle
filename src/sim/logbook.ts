@@ -212,6 +212,30 @@ export const CITY_STAMPS: CityStampSpec[] = [
     motif: 'Liberty Torch & Spire',
     caption: 'Art Deco Manhattan spire & Atlantic harbour beacon.',
   },
+  {
+    id: 'stamp-scl',
+    code: 'SCL',
+    city: 'Santiago',
+    country: 'CL',
+    motif: 'Andes Peaks & Condor',
+    caption: 'Snow-capped Cordillera wall & trans-Pacific southern hub.',
+  },
+  {
+    id: 'stamp-eze',
+    code: 'EZE',
+    city: 'Buenos Aires',
+    country: 'AR',
+    motif: 'Obelisco & Río de la Plata',
+    caption: 'Avenida 9 de Julio spire & South Atlantic river estuary.',
+  },
+  {
+    id: 'stamp-gru',
+    code: 'GRU',
+    city: 'São Paulo',
+    country: 'BR',
+    motif: 'Octávio Frias Bridge',
+    caption: 'Cable-stayed X-pylon icon & Latin America’s business powerhouse.',
+  },
 ];
 
 export const CITY_STAMPS_BY_ID: Record<string, CityStampSpec> =
@@ -678,7 +702,7 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
     id: 'global_carrier',
     title: 'Global carrier',
     description:
-      'Operate active flights serving ANZ, Asia-Pacific, and at least two Global gateway regions (Middle East, Europe, or North America).',
+      'Operate active flights serving ANZ, Asia-Pacific, and at least two Global gateway regions (Middle East, Europe, North America, or South America).',
     rewardTokens: 3,
     category: 'network',
     evaluate: (state) => {
@@ -707,6 +731,32 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
         target: 4,
         unlocked,
         label: `${globalRegions.size}/2 global regions`,
+      };
+    },
+  },
+  {
+    id: 'southern_ocean_crossing',
+    title: 'Southern ocean crossing',
+    description:
+      'Profitably operate a nonstop route linking Australia or New Zealand with South America (SCL, EZE, or GRU).',
+    rewardTokens: 3,
+    category: 'network',
+    evaluate: (state) => {
+      const hasProfitableCrossing = state.routes.some((r) => {
+        if (r.activeAircraftCount <= 0 || r.dailyProfit <= 0) return false;
+        const a = AIRPORTS_BY_CODE[r.from];
+        const b = AIRPORTS_BY_CODE[r.to];
+        if (!a || !b) return false;
+        const aIsAnz = !a.isApacGateway && !a.isGlobalGateway;
+        const bIsAnz = !b.isApacGateway && !b.isGlobalGateway;
+        const aIsSa = a.globalRegion === 'south-america';
+        const bIsSa = b.globalRegion === 'south-america';
+        return (aIsAnz && bIsSa) || (bIsAnz && aIsSa);
+      });
+      return {
+        current: hasProfitableCrossing ? 1 : 0,
+        target: 1,
+        unlocked: hasProfitableCrossing,
       };
     },
   },

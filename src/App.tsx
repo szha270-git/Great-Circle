@@ -1562,7 +1562,7 @@ export default function App() {
                       onClick={() => handleSwitchViewMode('global')}
                       title={
                         state.globalUnlocked
-                          ? 'Global intercontinental map view (Middle East, Europe, North America)'
+                          ? 'Global intercontinental map view (Middle East, Europe, North & South America)'
                           : 'Preview Global intercontinental gateways (unlock with long-haul widebody)'
                       }
                     >

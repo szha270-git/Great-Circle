@@ -29,6 +29,9 @@ export const APAC_GATEWAY_CODES = new Set<string>(APAC_AIRPORTS.map((a) => a.cod
 export const GLOBAL_GATEWAY_CODES = new Set<string>(
   GLOBAL_AIRPORTS.map((a) => a.code)
 );
+export const SOUTH_AMERICA_CODES = new Set<string>(
+  GLOBAL_AIRPORTS.filter((a) => a.globalRegion === 'south-america').map((a) => a.code)
+);
 export const LONG_HAUL_WIDEBODY_CODES = new Set<string>([
   'A330-900neo',
   'B787-9',
@@ -66,6 +69,9 @@ export const COUNTRY_LABELS: Record<CountryCode, string> = {
   DE: 'GERMANY',
   US: 'UNITED STATES',
   CA: 'CANADA',
+  CL: 'CHILE',
+  AR: 'ARGENTINA',
+  BR: 'BRAZIL',
 };
 
 export const MONTH_NAMES = [
@@ -278,7 +284,7 @@ export function getSeasonInfo(month: number): {
   if (month >= 6 && month <= 8) {
     return {
       label: 'WINTER SKI & SUN',
-      detail: 'ZQN/CHC ski +36–42% · CNS/DRW/NAN/DPS +38%',
+      detail: 'ZQN/CHC/SCL ski +36–42% · CNS/DRW/NAN/DPS +38%',
       active: true,
     };
   }
@@ -445,6 +451,18 @@ export const CODESHARE_PARTNERS: CodesharePartnerSpec[] = [
     suspendReputation: 50,
     accentColor: '#2B4C7E',
     blockedByNorthernOverflight: true,
+  },
+  {
+    id: 'partner-scl',
+    name: 'Cordillera Air',
+    code: 'CR',
+    hubCode: 'SCL',
+    tagline: 'Andean regional, Patagonia & South American belly cargo feed via Santiago.',
+    monthlyFee: 300_000,
+    feedBonusPct: 16,
+    minReputation: 70,
+    suspendReputation: 50,
+    accentColor: '#3B6E5C',
   },
 ];
 
