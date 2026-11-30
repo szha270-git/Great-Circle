@@ -51,7 +51,7 @@ export function createMapTransform(
   const cosRefLat = viewMode === 'apac' ? APAC_COS_REF_LAT : ANZ_COS_REF_LAT;
 
   const padX = Math.max(24, width * (viewMode === 'apac' ? 0.035 : 0.045));
-  const padTop = 76; // clear split-flap header bar
+  const padTop = width <= 768 ? 96 : 76; // clear single-row desktop or two-row mobile header
   const padBottom = Math.max(44, height * 0.06);
 
   const availW = Math.max(200, width - padX * 2);

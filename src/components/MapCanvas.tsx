@@ -1328,8 +1328,9 @@ export function MapCanvas({
           const tw = ctx.measureText(label).width;
           const pw = tw + (hasFlyingPlane ? 22 : 14);
           const ph = 20;
+          const minEdgeY = width <= 768 ? 102 : 76;
           const bx = Math.max(10, Math.min(width - pw - 10, exitX - pw / 2));
-          const by = Math.max(76, Math.min(height - ph - 74, exitY - ph / 2));
+          const by = Math.max(minEdgeY, Math.min(height - ph - 74, exitY - ph / 2));
 
           drawRoundedRect(ctx, bx, by, pw, ph, 6);
           ctx.fillStyle = hasFlyingPlane ? '#1E2226' : '#FBF9F3';

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   FUEL_PRICE_CONFIG,
   GAME_MODE_CONFIG,
+  MONTH_NAMES,
   formatMoneyCompact,
   getSeasonInfo,
 } from '../sim/catalog';
@@ -12,9 +13,12 @@ import { CityStampSvg } from './CollectibleArtwork';
 
 interface FlapTileProps {
   label: string;
+  mobileLabel?: string;
   value: string;
+  mobileValue?: string;
   tone?: 'default' | 'positive' | 'negative' | 'warning';
   width?: 'wide' | 'normal' | 'compact';
+  className?: string;
   onClick?: () => void;
   active?: boolean;
   badge?: string;
@@ -24,9 +28,12 @@ interface FlapTileProps {
 
 function FlapTile({
   label,
+  mobileLabel,
   value,
+  mobileValue,
   tone = 'default',
   width = 'normal',
+  className = '',
   onClick,
   active,
   badge,
@@ -58,7 +65,7 @@ function FlapTile({
   return (
     <div
       id={id}
-      className={`flap-cell ${onClick ? 'clickable' : ''}`}
+      className={`flap-cell ${onClick ? 'clickable' : ''} ${className}`.trim()}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -74,14 +81,30 @@ function FlapTile({
       }
     >
       <div className="flap-label">
-        <span>{label}</span>
+        {mobileLabel ? (
+          <>
+            <span className="flap-desktop-only">{label}</span>
+            <span className="flap-mobile-only">{mobileLabel}</span>
+          </>
+        ) : (
+          <span>{label}</span>
+        )}
         {badge ? (
           <span className={`idle-pip ${badgeTone === 'crimson' ? 'aog' : ''}`}>
             {badge}
           </span>
         ) : null}
       </div>
-      <div className={cls}>{value}</div>
+      <div className={cls}>
+        {mobileValue ? (
+          <>
+            <span className="flap-desktop-only">{value}</span>
+            <span className="flap-mobile-only">{mobileValue}</span>
+          </>
+        ) : (
+          value
+        )}
+      </div>
     </div>
   );
 }
@@ -122,6 +145,7 @@ export function SplitFlapBar({
   ).length;
 
   const dateText = formatBoardDate(state.year, state.month, state.day);
+  const mobileDateText = `${MONTH_NAMES[(state.month - 1) % 12]} Y${Math.max(1, state.year - 2025)}`;
   const cashText = formatMoneyCompact(state.cash);
   const netText = formatMoneyCompact(state.dailyNetProfit, true);
   const repText = `${Math.round(state.reputation)}%`;
@@ -139,6 +163,15 @@ export function SplitFlapBar({
       : state.reputation >= 52
       ? 'warning'
       : 'negative';
+
+  const fuelTone =
+    state.fuelPriceTier === 'low'
+      ? 'positive'
+      : state.fuelPriceTier === 'elevated'
+      ? 'warning'
+      : state.fuelPriceTier === 'spike'
+      ? 'negative'
+      : 'default';
 
   const speeds: { val: SimSpeed; label: string; id: string; title: string }[] = [
     { val: 0, label: 'Pause', id: 'speed-pause', title: 'Pause (Space)' },
@@ -170,6 +203,11 @@ export function SplitFlapBar({
             <circle cx="20" cy="9" r="2.2" fill="currentColor" stroke="none" />
           </svg>
         </div>
+        {pinnedStampId ? (
+          <span className="brand-stamp-mobile" title="Pinned city stamp">
+            <CityStampSvg stampId={pinnedStampId} finish={pinnedFinish} size={18} />
+          </span>
+        ) : null}
         <div className="brand-copy">
           <h1 className="brand-title">Great Circle</h1>
           <div className="brand-sub-row">
@@ -193,32 +231,52 @@ export function SplitFlapBar({
         ) : null}
       </div>
 
-      <div className="flap-strip">
-        <FlapTile id="flap-date" label="Date" value={dateText} width="wide" />
+      <div className="flap-strip" data-testid="mobile-telemetry-strip">
         <FlapTile
           id="flap-cash"
           label="Cash"
+          mobileLabel="CASH"
           value={cashText}
           tone={state.cash < 500_000 ? 'warning' : 'default'}
         />
         <FlapTile
           id="flap-daily-net"
           label="Daily Net"
+          mobileLabel="NET/DAY"
           value={netText}
           tone={netTone}
         />
         <FlapTile
           id="flap-reputation"
           label="Reputation"
+          mobileLabel="REP"
           value={repText}
           tone={repTone}
           width="compact"
+        />
+        <FlapTile
+          id="flap-date"
+          label="Date"
+          mobileLabel="DATE"
+          value={dateText}
+          mobileValue={mobileDateText}
+          width="wide"
+        />
+        <FlapTile
+          id="flap-fuel"
+          label="Fuel"
+          mobileLabel="FUEL"
+          value={fuelCfg.short}
+          tone={fuelTone}
+          width="compact"
+          className="flap-cell-mobile-only"
         />
         <FlapTile
           id="flap-fleet"
           label="Fleet"
           value={String(state.fleet.length)}
           width="compact"
+          className="flap-cell-desktop-only"
           active={fleetDrawerOpen}
           onClick={onToggleFleetDrawer}
           badge={fleetBadge}
@@ -295,67 +353,69 @@ export function SplitFlapBar({
           ))}
         </div>
 
-        <button
-          id="open-logbook-btn"
-          type="button"
-          className={`help-btn logbook-icon-btn ${logbookOpen ? 'active' : ''}`}
-          onClick={onToggleLogbook}
-          aria-label="Open Flight Logbook"
-          title={`Flight Logbook (${logbook.tokens} Dispatch ${logbook.tokens === 1 ? 'Token' : 'Tokens'})`}
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <div className="utility-rack">
+          <button
+            id="open-logbook-btn"
+            type="button"
+            className={`help-btn logbook-icon-btn ${logbookOpen ? 'active' : ''}`}
+            onClick={onToggleLogbook}
+            aria-label="Open Flight Logbook"
+            title={`Flight Logbook (${logbook.tokens} Dispatch ${logbook.tokens === 1 ? 'Token' : 'Tokens'})`}
           >
-            <path d="M5 20h14" />
-            <path d="M6 17h12v-2a3 3 0 0 0-3-3H9a3 3 0 0 0-3 3v2Z" />
-            <path d="M10 12V8.8a2.8 2.8 0 1 1 4 0V12" />
-          </svg>
-          {showLogbookDot ? (
-            <span className="logbook-badge-dot" aria-hidden="true" />
-          ) : null}
-        </button>
-
-        <button
-          id="toggle-mute-btn"
-          type="button"
-          className={`help-btn ${muted ? 'muted' : ''}`}
-          onClick={onToggleMute}
-          aria-label={muted ? 'Unmute soundscape' : 'Mute soundscape'}
-          title={muted ? 'Unmute audio' : 'Mute audio'}
-        >
-          {muted ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-              <line x1="23" y1="9" x2="17" y2="15" />
-              <line x1="17" y1="9" x2="23" y2="15" />
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M5 20h14" />
+              <path d="M6 17h12v-2a3 3 0 0 0-3-3H9a3 3 0 0 0-3 3v2Z" />
+              <path d="M10 12V8.8a2.8 2.8 0 1 1 4 0V12" />
             </svg>
-          ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-            </svg>
-          )}
-        </button>
+            {showLogbookDot ? (
+              <span className="logbook-badge-dot" aria-hidden="true" />
+            ) : null}
+          </button>
 
-        <button
-          id="open-manual-btn"
-          type="button"
-          className={`help-btn ${manualOpen ? 'active' : ''}`}
-          onClick={onToggleManual}
-          aria-label="Open Operations Manual"
-          title="Operations Manual (?)"
-        >
-          ?
-        </button>
+          <button
+            id="toggle-mute-btn"
+            type="button"
+            className={`help-btn ${muted ? 'muted' : ''}`}
+            onClick={onToggleMute}
+            aria-label={muted ? 'Unmute soundscape' : 'Mute soundscape'}
+            title={muted ? 'Unmute audio' : 'Mute audio'}
+          >
+            {muted ? (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            )}
+          </button>
+
+          <button
+            id="open-manual-btn"
+            type="button"
+            className={`help-btn ${manualOpen ? 'active' : ''}`}
+            onClick={onToggleManual}
+            aria-label="Open Operations Manual"
+            title="Operations Manual (?)"
+          >
+            ?
+          </button>
+        </div>
       </div>
     </header>
   );

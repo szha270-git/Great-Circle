@@ -321,6 +321,18 @@ button:disabled {
   flex-shrink: 0;
 }
 
+.utility-rack {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-stamp-mobile,
+.flap-mobile-only,
+.flap-cell-mobile-only {
+  display: none;
+}
+
 .season-tag {
   display: flex;
   flex-direction: column;
@@ -1351,40 +1363,124 @@ button:disabled {
   }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 768px) {
+  :root {
+    --topbar-h: calc(96px + var(--safe-top));
+  }
   .splitflap-bar {
-    padding: 0 max(10px, var(--safe-right)) 0 max(10px, var(--safe-left));
-    gap: 8px;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    height: auto;
+    padding: 6px max(10px, var(--safe-right)) 8px max(10px, var(--safe-left));
+    row-gap: 6px;
+    column-gap: 6px;
   }
   .brand-plate {
-    padding-right: 8px;
-    gap: 6px;
+    grid-column: 1;
+    grid-row: 1;
+    padding-right: 0;
+    border-right: none;
+    gap: 5px;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+  }
+  .brand-stamp-mobile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .brand-copy,
   .brand-title {
     display: none;
   }
-  .flap-strip {
-    gap: 6px;
+  .mode-badge {
+    padding: 2px 5px;
+    font-size: 8.5px;
+    letter-spacing: 0.06em;
   }
-  .flap-tile {
-    min-width: 64px;
-    height: 27px;
-    padding: 0 7px;
-    font-size: 11.5px;
+  .board-right {
+    display: contents;
   }
-  .flap-tile.wide {
-    min-width: 92px;
+  .season-tag {
+    display: none;
   }
-  .flap-tile.compact {
-    min-width: 48px;
+  .speed-rack {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center;
   }
   .speed-btn {
-    min-width: 26px;
-    height: 26px;
+    min-width: 25px;
+    height: 25px;
     padding: 0 5px;
     font-size: 10.5px;
   }
+  .utility-rack {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    gap: 5px;
+  }
+  .flap-strip {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
+    overflow: visible;
+    width: 100%;
+  }
+  .flap-cell {
+    min-width: 0;
+    gap: 2px;
+  }
+  .flap-desktop-only,
+  .flap-cell-desktop-only {
+    display: none;
+  }
+  .flap-mobile-only {
+    display: inline;
+  }
+  .flap-cell-mobile-only {
+    display: flex;
+  }
+  .flap-label {
+    font-size: 8px;
+    letter-spacing: 0.08em;
+    justify-content: center;
+  }
+  .flap-tile,
+  .flap-tile.wide,
+  .flap-tile.compact {
+    width: 100%;
+    min-width: 0;
+    height: 25px;
+    padding: 0 3px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tutorial-wrap {
+    top: calc(102px + var(--safe-top));
+    padding: 0 8px;
+  }
+  .notice-banner {
+    top: calc(104px + var(--safe-top));
+    bottom: auto;
+    font-size: 11.5px;
+  }
+  .notice-banner.below-tutorial {
+    top: calc(174px + var(--safe-top));
+  }
+}
+
+@media (max-width: 680px) {
   .inspector-card,
   .fleet-drawer {
     top: auto;
@@ -1393,7 +1489,7 @@ button:disabled {
     bottom: max(8px, env(safe-area-inset-bottom));
     width: auto;
     max-width: none;
-    max-height: 48dvh;
+    max-height: 46dvh;
   }
   .start-backdrop {
     align-items: flex-start;
@@ -1405,14 +1501,6 @@ button:disabled {
   }
   .start-body {
     padding: 14px 18px 18px;
-  }
-  .notice-banner {
-    top: calc(72px + var(--safe-top));
-    bottom: auto;
-    font-size: 11.5px;
-  }
-  .notice-banner.below-tutorial {
-    top: calc(148px + var(--safe-top));
   }
 }
 
@@ -1454,7 +1542,7 @@ button:disabled {
 /* 4-Step Non-Blocking Interactive Tutorial Ribbon */
 .tutorial-wrap {
   position: fixed;
-  top: calc(70px + var(--safe-top));
+  top: calc(var(--topbar-h) + 8px);
   left: 0;
   right: 0;
   z-index: 21;
@@ -1986,10 +2074,6 @@ button:disabled {
 }
 
 @media (max-width: 680px) {
-  .tutorial-wrap {
-    top: calc(66px + var(--safe-top));
-    padding: 0 8px;
-  }
   .tutorial-ribbon {
     border-radius: var(--radius-md);
     padding: 7px 9px;
