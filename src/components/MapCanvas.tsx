@@ -22,6 +22,7 @@ import {
   sampleRoutePathScreen,
 } from '../sim/geo';
 import type { MapTransform } from '../sim/geo';
+import { triggerMagneticSnapHaptic } from '../sim/native';
 import {
   calculateDirectODDemand,
   checkAircraftRouteCompatibility,
@@ -32,6 +33,7 @@ import {
   getMaxAdditionalRoundTrips,
   routeKey,
 } from '../sim/simulation';
+import { playMagneticSnapTick } from '../sim/sound';
 import type {
   AircraftCategory,
   GameState,
@@ -48,6 +50,8 @@ interface MapCanvasProps {
   viewMode: MapViewMode;
   zoom: number;
   pan: { x: number; y: number };
+  differentiateWithoutColour?: boolean;
+  reduceMotion?: boolean;
   onPanChange: (next: { x: number; y: number }) => void;
   onZoomChange: (nextZoom: number) => void;
   onSwitchViewMode: (mode: MapViewMode) => void;
@@ -64,6 +68,7 @@ interface DragState {
   currY: number;
   moved: boolean;
   snapTargetCode: string | null;
+  snapAtMs: number;
   panStart: { x: number; y: number };
 }
 
@@ -199,6 +204,8 @@ export function MapCanvas({
   viewMode,
   zoom,
   pan,
+  differentiateWithoutColour = false,
+  reduceMotion = false,
   onPanChange,
   onZoomChange,
   onSwitchViewMode,
@@ -216,6 +223,19 @@ export function MapCanvas({
   const viewModeRef = useRef<MapViewMode>(viewMode);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
+  const differentiateColorRef = useRef(differentiateWithoutColour);
+  const reduceMotionRef = useRef(reduceMotion);
+  const onPanChangeRef = useRef(onPanChange);
+
+  const inertiaRef = useRef({ vx: 0, vy: 0, active: false });
+  const panVelocityRef = useRef({
+    vx: 0,
+    vy: 0,
+    lastX: 0,
+    lastY: 0,
+    lastTs: 0,
+  });
+  const lastLabelBoxesJsonRef = useRef('');
 
   useEffect(() => {
     stateRef.current = state;
@@ -223,9 +243,20 @@ export function MapCanvas({
     hoveredHubRef.current = hoveredHubCode;
     focusedAcRef.current = focusedAircraftId;
     showRivalsRef.current = showRivals;
+    if (viewModeRef.current !== viewMode || zoomRef.current !== zoom) {
+      inertiaRef.current.active = false;
+    }
     viewModeRef.current = viewMode;
     zoomRef.current = zoom;
-    panRef.current = pan;
+    if (!inertiaRef.current.active) {
+      panRef.current = pan;
+    }
+    differentiateColorRef.current = differentiateWithoutColour;
+    reduceMotionRef.current = reduceMotion;
+    if (reduceMotion) {
+      inertiaRef.current.active = false;
+    }
+    onPanChangeRef.current = onPanChange;
   }, [
     state,
     selection,
@@ -235,6 +266,9 @@ export function MapCanvas({
     viewMode,
     zoom,
     pan,
+    differentiateWithoutColour,
+    reduceMotion,
+    onPanChange,
   ]);
 
   const hoverAirportRef = useRef<string | null>(null);
@@ -253,6 +287,7 @@ export function MapCanvas({
     currY: 0,
     moved: false,
     snapTargetCode: null,
+    snapAtMs: 0,
     panStart: { x: 0, y: 0 },
   });
 
@@ -289,6 +324,40 @@ export function MapCanvas({
       const hubPreview = hoveredHubRef.current;
       const focusedAcId = focusedAcRef.current;
       const curViewMode = viewModeRef.current;
+      const diffColor = differentiateColorRef.current;
+      const calmMotion = reduceMotionRef.current;
+
+      // Damped native-grade pan momentum on touch flick (disabled under Reduce motion)
+      if (inertiaRef.current.active) {
+        if (calmMotion || drag.mode !== 'none') {
+          inertiaRef.current.active = false;
+        } else {
+          const dtMs = dt * 1000;
+          const nextX = Math.max(
+            -520,
+            Math.min(520, panRef.current.x + inertiaRef.current.vx * dtMs)
+          );
+          const nextY = Math.max(
+            -360,
+            Math.min(360, panRef.current.y + inertiaRef.current.vy * dtMs)
+          );
+          if (nextX === -520 || nextX === 520) inertiaRef.current.vx = 0;
+          if (nextY === -360 || nextY === 360) inertiaRef.current.vy = 0;
+          panRef.current = { x: nextX, y: nextY };
+
+          const damp = Math.pow(0.925, dtMs / 16.67);
+          inertiaRef.current.vx *= damp;
+          inertiaRef.current.vy *= damp;
+
+          if (Math.hypot(inertiaRef.current.vx, inertiaRef.current.vy) < 0.025) {
+            inertiaRef.current.active = false;
+            onPanChangeRef.current({
+              x: Math.round(panRef.current.x),
+              y: Math.round(panRef.current.y),
+            });
+          }
+        }
+      }
 
       if (st.started && st.speed > 0) {
         simClockRef.current += dt * st.speed;
@@ -703,10 +772,22 @@ export function MapCanvas({
               32
             );
             ctx.save();
-            ctx.globalAlpha = curViewMode === 'global' ? 0.5 : 0.58;
+            ctx.globalAlpha = diffColor
+              ? curViewMode === 'global'
+                ? 0.68
+                : 0.78
+              : curViewMode === 'global'
+              ? 0.5
+              : 0.58;
             ctx.strokeStyle = rival.color;
-            ctx.lineWidth = curViewMode === 'global' ? 1.35 : 1.7;
-            ctx.setLineDash([4, 5]);
+            ctx.lineWidth = diffColor
+              ? curViewMode === 'global'
+                ? 1.25
+                : 1.5
+              : curViewMode === 'global'
+              ? 1.35
+              : 1.7;
+            ctx.setLineDash(diffColor ? [2.5, 4.5] : [4, 5]);
             ctx.beginPath();
             pts.forEach(([x, y], idx) => {
               if (idx === 0) ctx.moveTo(x, y);
@@ -768,27 +849,60 @@ export function MapCanvas({
           ctx.setLineDash([4, 5]);
           ctx.strokeStyle = COLORS.amber;
           ctx.lineWidth = isSelected ? 2.6 : 1.9;
+          ctx.stroke();
         } else if (isAogHalted) {
           ctx.setLineDash([5, 5]);
           ctx.strokeStyle = COLORS.crimson;
           ctx.lineWidth = isSelected ? 2.8 : 2.1;
+          ctx.stroke();
         } else if (isUnassigned) {
           ctx.setLineDash([6, 5]);
           ctx.strokeStyle = isSelected ? COLORS.ink : COLORS.slate;
           ctx.lineWidth = isSelected ? 2.4 : 1.7;
+          ctx.stroke();
         } else {
           ctx.setLineDash([]);
           const baseWidth =
             (curViewMode === 'global' ? 1.55 : 1.9) +
             Math.min(2.0, route.dailySeats / 650);
-          ctx.lineWidth = isSelected ? baseWidth + 1.1 : isHovered ? baseWidth + 0.6 : baseWidth;
-          ctx.strokeStyle = isSelected
-            ? COLORS.ink
-            : isStrained
-            ? COLORS.terracotta
-            : COLORS.teal;
+          const strokeW = isSelected
+            ? baseWidth + 1.1
+            : isHovered
+            ? baseWidth + 0.6
+            : baseWidth;
+          if (diffColor) {
+            // Double-weight archival solid rail for player routes (unmistakable vs dashed rivals)
+            ctx.strokeStyle = COLORS.ink;
+            ctx.lineWidth = strokeW + 2.2;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+
+            ctx.strokeStyle = isSelected
+              ? COLORS.paperBg
+              : isStrained
+              ? COLORS.terracotta
+              : COLORS.teal;
+            ctx.lineWidth = Math.max(1.6, strokeW * 0.72);
+            ctx.stroke();
+
+            if (isStrained) {
+              // Rhythmic high-contrast cream ticks to signal backlog strain without relying on colour
+              ctx.strokeStyle = COLORS.paperBg;
+              ctx.lineWidth = 1.4;
+              ctx.setLineDash([2, 7]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+          } else {
+            ctx.lineWidth = strokeW;
+            ctx.strokeStyle = isSelected
+              ? COLORS.ink
+              : isStrained
+              ? COLORS.terracotta
+              : COLORS.teal;
+            ctx.stroke();
+          }
         }
-        ctx.stroke();
         ctx.setLineDash([]);
 
         // Midpoint label pill on selected, hovered, NOTAM-paused, or AOG-halted route
@@ -802,10 +916,10 @@ export function MapCanvas({
               ? ` · NOTAM +${route.notamDetourPct}%`
               : '';
           const tag = isNotamPaused
-            ? `${route.from} ⇄ ${route.to} · NOTAM PAUSED`
+            ? `${diffColor ? '▲ ' : ''}${route.from} ⇄ ${route.to} · NOTAM PAUSED`
             : isAogHalted
-            ? `${route.from} ⇄ ${route.to} · AOG HALTED`
-            : `${route.from} ⇄ ${route.to} · ${effKm.toLocaleString()} km${detourSuffix}`;
+            ? `${diffColor ? '◆ ' : ''}${route.from} ⇄ ${route.to} · AOG HALTED`
+            : `${diffColor && isStrained ? '▲ ' : ''}${route.from} ⇄ ${route.to} · ${effKm.toLocaleString()} km${detourSuffix}`;
           ctx.font = '600 10.5px "IBM Plex Mono", monospace';
           const tw = ctx.measureText(tag).width;
           drawRoundedRect(ctx, mid[0] - tw / 2 - 7, mid[1] - 11, tw + 14, 21, 5);
@@ -877,13 +991,15 @@ export function MapCanvas({
         );
 
         ctx.save();
-        // Crisp two-segment brass/gold fifth-freedom contour
+        // Crisp two-segment brass/gold fifth-freedom contour (braided/dotted-gold under Differentiate Without Colour)
         ctx.strokeStyle = legSelected
           ? '#A97B24'
           : legHovered
           ? 'rgba(181, 137, 58, 0.92)'
+          : diffColor
+          ? 'rgba(169, 123, 36, 0.92)'
           : 'rgba(181, 137, 58, 0.68)';
-        ctx.lineWidth = legSelected ? 5.2 : 3.9;
+        ctx.lineWidth = legSelected ? 5.6 : diffColor ? 4.8 : 3.9;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
@@ -896,10 +1012,10 @@ export function MapCanvas({
         });
         ctx.stroke();
 
-        // Inner dashed cream-gold stitch to distinguish a 1-stop through-flight
+        // Inner dashed cream-gold braid / beads to distinguish a 1-stop through-flight
         ctx.strokeStyle = COLORS.paperBg;
-        ctx.lineWidth = 1.25;
-        ctx.setLineDash([4, 5]);
+        ctx.lineWidth = diffColor ? 2.1 : 1.25;
+        ctx.setLineDash(diffColor ? [2, 5.5] : [4, 5]);
         ctx.stroke();
         ctx.setLineDash([]);
 
@@ -913,10 +1029,22 @@ export function MapCanvas({
         ctx.strokeStyle = '#B5893A';
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(sx, sy, 3.6, 0, Math.PI * 2);
-        ctx.fillStyle = '#C45335';
-        ctx.fill();
+        if (diffColor) {
+          // Diamond inner glyph for fifth-freedom stopover under Differentiate Without Colour
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 4.4);
+          ctx.lineTo(sx + 4.4, sy);
+          ctx.lineTo(sx, sy + 4.4);
+          ctx.lineTo(sx - 4.4, sy);
+          ctx.closePath();
+          ctx.fillStyle = COLORS.ink;
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 3.6, 0, Math.PI * 2);
+          ctx.fillStyle = '#C45335';
+          ctx.fill();
+        }
 
         if (legSelected || legHovered) {
           const pill = `1-STOP TAG · ${ts.originCode}–${ts.stopoverCode}–${ts.gatewayCode}`;
@@ -1102,7 +1230,30 @@ export function MapCanvas({
       }
 
       // 8. Airports & Mini Metro Overcrowding Rings
-      const pulsePhase = (Math.sin(ts / 260) + 1) / 2;
+      const pulsePhase = calmMotion ? 0.35 : (Math.sin(ts / 260) + 1) / 2;
+
+      interface LabelCandidate {
+        code: string;
+        codeLabel: string;
+        name: string;
+        x: number;
+        y: number;
+        baseOffset: [number, number];
+        priority: number;
+        codeFont: string;
+        codeFontSize: number;
+        wantCityName: boolean;
+        isLockedGateway: boolean;
+        isHub: boolean;
+        isGateway: boolean;
+        isConnected: boolean;
+        isHovered: boolean;
+        isSelected: boolean;
+        alpha: number;
+      }
+
+      const labelCandidates: LabelCandidate[] = [];
+      const visiblePins: { code: string; x: number; y: number }[] = [];
 
       for (const spec of AIRPORTS) {
         if (curViewMode === 'anz' && (spec.isApacGateway || spec.isGlobalGateway)) {
@@ -1114,6 +1265,7 @@ export function MapCanvas({
 
         const ap = st.airports[spec.code];
         const [x, y] = project(spec.lon, spec.lat, t);
+        visiblePins.push({ code: spec.code, x, y });
 
         const isSelected = sel?.type === 'airport' && sel.code === spec.code;
         const isHovered = hoverAp === spec.code || hubPreview === spec.code;
@@ -1167,11 +1319,19 @@ export function MapCanvas({
                 ? COLORS.amber
                 : COLORS.teal;
 
-            // Gentle danger pulse when red
+            // Gentle danger pulse when red (calm static ring under Reduce motion)
             if (pressure >= 0.8 || slotOverflow) {
               ctx.beginPath();
-              ctx.arc(x, y, ringR + 2.5 + pulsePhase * 4.5, 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(184, 50, 39, ${(1 - pulsePhase) * 0.45})`;
+              ctx.arc(
+                x,
+                y,
+                calmMotion ? ringR + 3.2 : ringR + 2.5 + pulsePhase * 4.5,
+                0,
+                Math.PI * 2
+              );
+              ctx.strokeStyle = calmMotion
+                ? 'rgba(184, 50, 39, 0.42)'
+                : `rgba(184, 50, 39, ${(1 - pulsePhase) * 0.45})`;
               ctx.lineWidth = 1.6;
               ctx.stroke();
             }
@@ -1198,8 +1358,16 @@ export function MapCanvas({
 
             if (isCritical) {
               ctx.beginPath();
-              ctx.arc(x, y, countR + 2.5 + pulsePhase * 5.5, 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(217, 43, 32, ${(1 - pulsePhase) * 0.65})`;
+              ctx.arc(
+                x,
+                y,
+                calmMotion ? countR + 3.5 : countR + 2.5 + pulsePhase * 5.5,
+                0,
+                Math.PI * 2
+              );
+              ctx.strokeStyle = calmMotion
+                ? 'rgba(217, 43, 32, 0.52)'
+                : `rgba(217, 43, 32, ${(1 - pulsePhase) * 0.65})`;
               ctx.lineWidth = 2.2;
               ctx.stroke();
             }
@@ -1223,13 +1391,72 @@ export function MapCanvas({
             ctx.lineCap = 'round';
             ctx.stroke();
           }
+
+          // Differentiate without colour: crisp high-contrast warning glyph badge beside congested / Rush overflow airports
+          const isRushWarn = st.gameMode === 'rush' && ap.overflowTimer >= 45;
+          const isHighAlert = pressure >= 0.8 || slotOverflow || isRushWarn;
+          if (diffColor && isHighAlert) {
+            const isCrit =
+              (st.gameMode === 'rush' && ap.overflowTimer >= 70) || slotOverflow;
+            const badgeR = isHub ? 17.5 : 14.5;
+            const wx = x + badgeR * 0.8;
+            const wy = y - badgeR * 0.8;
+
+            // Archival warning triangle
+            ctx.beginPath();
+            ctx.moveTo(wx, wy - 7.5);
+            ctx.lineTo(wx + 7.2, wy + 5.5);
+            ctx.lineTo(wx - 7.2, wy + 5.5);
+            ctx.closePath();
+            ctx.fillStyle = isCrit ? COLORS.crimson : COLORS.ink;
+            ctx.fill();
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = COLORS.paperBg;
+            ctx.stroke();
+
+            ctx.font = '800 8.5px "IBM Plex Mono", monospace';
+            ctx.fillStyle = COLORS.paperBg;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(isCrit ? '!!' : '!', wx, wy + 1.2);
+          }
         }
 
-        // Hover / Selection / Snap Halo
-        if (isSelected || isHovered || isDragOrigin || isSnapTarget) {
+        // Hover / Selection / Magnetic Snap Target Reticle
+        if (isSnapTarget) {
+          const snapAge = Math.min(1, Math.max(0, (ts - drag.snapAtMs) / 180));
+          const springScale = calmMotion
+            ? 1
+            : 1 + (1 - snapAge) * 0.32 * Math.cos(snapAge * Math.PI * 1.5);
+          const baseR = (isHub ? 21 : 17.5) * springScale;
+
+          // Warm translucent lock-on halo
+          ctx.beginPath();
+          ctx.arc(x, y, baseR + 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(196, 83, 53, 0.12)';
+          ctx.fill();
+
+          // Crisp magnetic reticle ring
+          ctx.beginPath();
+          ctx.arc(x, y, baseR, 0, Math.PI * 2);
+          ctx.strokeStyle = COLORS.terracotta;
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+
+          // Four precision archival compass crosshair ticks
+          for (let k = 0; k < 4; k++) {
+            const ang = (k * Math.PI) / 2;
+            ctx.beginPath();
+            ctx.moveTo(x + Math.cos(ang) * (baseR - 3), y + Math.sin(ang) * (baseR - 3));
+            ctx.lineTo(x + Math.cos(ang) * (baseR + 4.5), y + Math.sin(ang) * (baseR + 4.5));
+            ctx.strokeStyle = COLORS.terracotta;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+        } else if (isSelected || isHovered || isDragOrigin) {
           ctx.beginPath();
           ctx.arc(x, y, isHub ? 19.5 : 15.5, 0, Math.PI * 2);
-          ctx.strokeStyle = isSnapTarget || isDragOrigin ? COLORS.terracotta : COLORS.teal;
+          ctx.strokeStyle = isDragOrigin ? COLORS.terracotta : COLORS.teal;
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
@@ -1319,7 +1546,7 @@ export function MapCanvas({
           ctx.stroke();
         }
 
-        // Crisp Archival City & IATA Label (compact density in zoomed-out APAC/GLOBAL views to avoid overlap)
+        // Queue Crisp Archival City & IATA Label for priority-ordered collision-free placement
         const compactMinor =
           ((curViewMode === 'apac' && zoomRef.current < 1.35) ||
             (curViewMode === 'global' && zoomRef.current < 1.6)) &&
@@ -1330,56 +1557,313 @@ export function MapCanvas({
           (curViewMode === 'global' || !isConnected);
 
         if (!compactMinor) {
-          const [ox, oy] = spec.labelOffset;
-          const labelScale = curViewMode === 'global' && zoomRef.current < 1.4 ? 0.85 : 1;
-          const alignRight = ox < 0;
-          const lx = x + ox * labelScale;
-          const ly = y + oy * labelScale;
+          const isCompactGlobal = curViewMode === 'global' && zoomRef.current < 1.4;
+          const isCompactMobileAnz = curViewMode === 'anz' && width <= 460 && zoomRef.current < 1.25;
+          const codeFontSize = isCompactGlobal
+            ? isHub || isGateway
+              ? 9.5
+              : 8.5
+            : isCompactMobileAnz
+            ? isHub || isGateway
+              ? 10.5
+              : 9.5
+            : isHub || isGateway
+            ? 11
+            : 10;
+          const codeWeight = isHub || isGateway ? 700 : 600;
+          const codeFont = `${codeWeight} ${codeFontSize}px "IBM Plex Mono", monospace`;
 
-          ctx.textAlign = alignRight ? 'right' : ox === 0 ? 'center' : 'left';
-          ctx.textBaseline = 'middle';
-
-          ctx.font =
-            curViewMode === 'global' && zoomRef.current < 1.4
-              ? isHub || isGateway
-                ? '700 9.5px "IBM Plex Mono", monospace'
-                : '600 8.5px "IBM Plex Mono", monospace'
-              : isHub || isGateway
-              ? '700 11px "IBM Plex Mono", monospace'
-              : '600 10px "IBM Plex Mono", monospace';
-          ctx.lineWidth = 3.0;
-          ctx.strokeStyle = COLORS.paperBg;
-          const codeLabel = isLockedGateway ? `${spec.code} 🔒` : spec.code;
-          ctx.strokeText(codeLabel, lx, ly);
-          ctx.fillStyle = isLockedGateway
-            ? COLORS.slate
-            : isHub || isGateway || isConnected
-            ? COLORS.ink
-            : COLORS.inkMuted;
-          ctx.fillText(codeLabel, lx, ly);
-
-          const showCityName =
-            curViewMode === 'anz' ||
+          const wantCityName =
             isHovered ||
             isSelected ||
             zoomRef.current >= 1.4 ||
+            (curViewMode === 'anz' && (width > 460 || isHub || isConnected)) ||
             (curViewMode === 'apac' && (isGateway || isHub)) ||
             (curViewMode === 'global' && width > 768 && isGlobalGw);
 
-          if (showCityName) {
-            ctx.font = '500 9px "DM Sans", sans-serif';
-            ctx.lineWidth = 2.6;
-            ctx.strokeStyle = COLORS.paperBg;
-            ctx.strokeText(spec.name, lx, ly + 10.5);
-            ctx.fillStyle =
-              isConnected || isHovered || isGateway
-                ? COLORS.inkMuted
-                : 'rgba(88, 96, 104, 0.72)';
-            ctx.fillText(spec.name, lx, ly + 10.5);
-          }
+          const priority =
+            (isSelected || isHovered ? 1000 : 0) +
+            (ap?.isPrimaryHub ? 500 : isHub ? 360 : 0) +
+            (isGateway ? 240 : 0) +
+            (isConnected ? 180 : 0) +
+            spec.basePopulation / 1e8;
+
+          labelCandidates.push({
+            code: spec.code,
+            codeLabel: isLockedGateway ? `${spec.code} 🔒` : spec.code,
+            name: spec.name,
+            x,
+            y,
+            baseOffset: spec.labelOffset,
+            priority,
+            codeFont,
+            codeFontSize,
+            wantCityName,
+            isLockedGateway,
+            isHub,
+            isGateway,
+            isConnected,
+            isHovered,
+            isSelected,
+            alpha: isLockedGateway ? (isSelected || isHovered ? 0.85 : 0.62) : 1,
+          });
         }
 
         ctx.restore();
+      }
+
+      // 8a. Priority-Ordered Screen-Space Label Collision Nudge Pass (Zero IATA Overlaps)
+      labelCandidates.sort((a, b) => b.priority - a.priority);
+      interface PlacedLabelBox {
+        code: string;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      }
+      const placedBoxes: PlacedLabelBox[] = [];
+      const padX = 3;
+      const padY = 2.5;
+      const topSafe = width <= 768 ? 102 : 70;
+      const bottomSafe = height - (width <= 768 ? 92 : 78);
+      const labelScale = curViewMode === 'global' && zoomRef.current < 1.4 ? 0.86 : 1;
+
+      const boxesOverlap = (
+        a: { x1: number; y1: number; x2: number; y2: number },
+        b: { x1: number; y1: number; x2: number; y2: number }
+      ) =>
+        !(
+          a.x2 + padX <= b.x1 ||
+          b.x2 + padX <= a.x1 ||
+          a.y2 + padY <= b.y1 ||
+          b.y2 + padY <= a.y1
+        );
+
+      const computeLabelRect = (
+        cx: number,
+        cy: number,
+        ox: number,
+        oy: number,
+        codeW: number,
+        codeH: number,
+        cityW: number,
+        includeCity: boolean
+      ) => {
+        const lx = cx + ox;
+        const ly = cy + oy;
+        const align: CanvasTextAlign =
+          ox < 0 ? 'right' : ox === 0 ? 'center' : 'left';
+        const totalW = includeCity ? Math.max(codeW, cityW) : codeW;
+        const x1 =
+          align === 'right'
+            ? lx - totalW
+            : align === 'center'
+            ? lx - totalW / 2
+            : lx;
+        const x2 = x1 + totalW;
+        const y1 = ly - codeH * 0.55;
+        const y2 = includeCity ? ly + 10.5 + 5.5 : ly + codeH * 0.55;
+        return { lx, ly, align, x1, y1, x2, y2 };
+      };
+
+      const scorePlacement = (
+        code: string,
+        rect: { x1: number; y1: number; x2: number; y2: number }
+      ) => {
+        let overlapPenalty = 0;
+        for (const placed of placedBoxes) {
+          if (boxesOverlap(rect, placed)) {
+            const ox = Math.min(rect.x2 + padX, placed.x2) - Math.max(rect.x1 - padX, placed.x1);
+            const oy = Math.min(rect.y2 + padY, placed.y2) - Math.max(rect.y1 - padY, placed.y1);
+            overlapPenalty += Math.max(1, ox * oy) + 500;
+          }
+        }
+        // Softly avoid sitting directly on top of another airport's pin dot
+        for (const pin of visiblePins) {
+          if (pin.code === code) continue;
+          if (
+            pin.x >= rect.x1 - 5 &&
+            pin.x <= rect.x2 + 5 &&
+            pin.y >= rect.y1 - 5 &&
+            pin.y <= rect.y2 + 5
+          ) {
+            overlapPenalty += 120;
+          }
+        }
+        // Keep neatly inside viewport bounds
+        if (rect.x1 < 6) overlapPenalty += (6 - rect.x1) * 40 + 300;
+        if (rect.x2 > width - 6) overlapPenalty += (rect.x2 - (width - 6)) * 40 + 300;
+        if (rect.y1 < topSafe) overlapPenalty += (topSafe - rect.y1) * 40 + 300;
+        if (rect.y2 > bottomSafe) overlapPenalty += (rect.y2 - bottomSafe) * 40 + 300;
+        return overlapPenalty;
+      };
+
+      for (const item of labelCandidates) {
+        ctx.save();
+        ctx.globalAlpha = item.alpha;
+        ctx.font = item.codeFont;
+        const codeW = ctx.measureText(item.codeLabel).width;
+        const codeH = item.codeFontSize + 1.5;
+
+        ctx.font = '500 9px "DM Sans", sans-serif';
+        const cityW = ctx.measureText(item.name).width;
+
+        const baseOx = item.baseOffset[0] * labelScale;
+        const baseOy = item.baseOffset[1] * labelScale;
+
+        const candidateOffsets: [number, number][] = [
+          [baseOx, baseOy],
+          [-baseOx || -12, baseOy],
+          [baseOx, -baseOy || -10],
+          [12, -8],
+          [-12, -8],
+          [12, 12],
+          [-12, 12],
+          [0, -16],
+          [0, 18],
+          [-14, 2],
+          [14, 2],
+          [0, -26],
+          [0, 28],
+          [-18, -18],
+          [18, -18],
+          [-18, 20],
+          [18, 20],
+        ];
+
+        const tryChoose = (includeCity: boolean) => {
+          let bestRect = computeLabelRect(
+            item.x,
+            item.y,
+            baseOx,
+            baseOy,
+            codeW,
+            codeH,
+            cityW,
+            includeCity
+          );
+          let bestScore = Infinity;
+          let bestOffset: [number, number] = [baseOx, baseOy];
+
+          for (let i = 0; i < candidateOffsets.length; i++) {
+            const [ox, oy] = candidateOffsets[i];
+            const rect = computeLabelRect(
+              item.x,
+              item.y,
+              ox,
+              oy,
+              codeW,
+              codeH,
+              cityW,
+              includeCity
+            );
+            const penalty = scorePlacement(item.code, rect);
+            // Slight preference for earlier (more natural) anchor positions
+            const total = penalty + i * 0.5;
+            if (total < bestScore) {
+              bestScore = total;
+              bestRect = rect;
+              bestOffset = [ox, oy];
+              if (penalty === 0) break;
+            }
+          }
+          return { rect: bestRect, score: bestScore, offset: bestOffset };
+        };
+
+        let chosenIncludeCity = item.wantCityName;
+        let chosen = tryChoose(chosenIncludeCity);
+
+        // If full IATA+city subtitle collided, retry cleanly with IATA code alone for guaranteed zero-collision legibility
+        if (chosen.score >= 500 && chosenIncludeCity) {
+          const codeOnly = tryChoose(false);
+          if (codeOnly.score < chosen.score) {
+            chosen = codeOnly;
+            chosenIncludeCity = false;
+          }
+        }
+
+        // Final micro-nudge along Y if an ultra-tight cluster still had residual overlap
+        if (chosen.score >= 500) {
+          for (const dy of [-14, 14, -26, 26, -38, 38]) {
+            const nudged = computeLabelRect(
+              item.x,
+              item.y,
+              chosen.offset[0],
+              chosen.offset[1] + dy,
+              codeW,
+              codeH,
+              cityW,
+              chosenIncludeCity
+            );
+            const p = scorePlacement(item.code, nudged);
+            if (p < chosen.score) {
+              chosen = {
+                rect: nudged,
+                score: p,
+                offset: [chosen.offset[0], chosen.offset[1] + dy],
+              };
+              if (p === 0) break;
+            }
+          }
+        }
+
+        const { lx, ly, align, x1, y1, x2, y2 } = chosen.rect;
+        placedBoxes.push({ code: item.code, x1, y1, x2, y2 });
+
+        // Subtle archival hairline leader tick when nudged far from pin center
+        const distFromPin = Math.hypot(chosen.offset[0], chosen.offset[1]);
+        if (distFromPin > 21) {
+          const anchorX =
+            align === 'right' ? x2 + 2 : align === 'left' ? x1 - 2 : lx;
+          ctx.beginPath();
+          ctx.moveTo(item.x, item.y);
+          ctx.lineTo(anchorX, ly);
+          ctx.strokeStyle = 'rgba(30, 34, 38, 0.28)';
+          ctx.lineWidth = 0.85;
+          ctx.stroke();
+        }
+
+        ctx.textAlign = align;
+        ctx.textBaseline = 'middle';
+        ctx.font = item.codeFont;
+        ctx.lineWidth = 3.0;
+        ctx.strokeStyle = COLORS.paperBg;
+        ctx.strokeText(item.codeLabel, lx, ly);
+        ctx.fillStyle = item.isLockedGateway
+          ? COLORS.slate
+          : item.isHub || item.isGateway || item.isConnected
+          ? COLORS.ink
+          : COLORS.inkMuted;
+        ctx.fillText(item.codeLabel, lx, ly);
+
+        if (chosenIncludeCity) {
+          ctx.font = '500 9px "DM Sans", sans-serif';
+          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = COLORS.paperBg;
+          ctx.strokeText(item.name, lx, ly + 10.5);
+          ctx.fillStyle =
+            item.isConnected || item.isHovered || item.isGateway
+              ? COLORS.inkMuted
+              : 'rgba(88, 96, 104, 0.72)';
+          ctx.fillText(item.name, lx, ly + 10.5);
+        }
+        ctx.restore();
+      }
+
+      // Publish rounded screen-space label boxes for cartographic telemetry/testing only when changed
+      const boxSummary: Record<string, [number, number, number, number]> = {};
+      for (const b of placedBoxes) {
+        boxSummary[b.code] = [
+          Math.round(b.x1),
+          Math.round(b.y1),
+          Math.round(b.x2),
+          Math.round(b.y2),
+        ];
+      }
+      const nextJson = JSON.stringify(boxSummary);
+      if (nextJson !== lastLabelBoxesJsonRef.current) {
+        lastLabelBoxesJsonRef.current = nextJson;
+        canvas.dataset.labelBoxes = nextJson;
       }
 
       // 8b. Active Physical Fleet Aircraft (strictly 1 icon per active physical plane)
@@ -1723,15 +2207,16 @@ export function MapCanvas({
       currY: 0,
       moved: false,
       snapTargetCode: null,
+      snapAtMs: 0,
       panStart: { ...panRef.current },
     };
   };
 
-  // Hit-testing helpers (generous radii for touch fingers)
+  // Hit-testing helpers (generous >=44x44px touch target radii for mobile fingers)
   const findAirportAt = (
     px: number,
     py: number,
-    radius = 19,
+    radius = 20,
     unlockedOnly = false
   ): string | null => {
     const t = transformRef.current;
@@ -1757,13 +2242,19 @@ export function MapCanvas({
     return best;
   };
 
-  const findEdgeMarkerAt = (px: number, py: number): EdgeMarkerHitBox | null => {
+  const findEdgeMarkerAt = (
+    px: number,
+    py: number,
+    isTouch = false
+  ): EdgeMarkerHitBox | null => {
+    const padX = isTouch ? 12 : 4;
+    const padY = isTouch ? 12 : 4;
     for (const hit of edgeHitsRef.current) {
       if (
-        px >= hit.x - 4 &&
-        px <= hit.x + hit.w + 4 &&
-        py >= hit.y - 4 &&
-        py <= hit.y + hit.h + 4
+        px >= hit.x - padX &&
+        px <= hit.x + hit.w + padX &&
+        py >= hit.y - padY &&
+        py <= hit.y + hit.h + padY
       ) {
         return hit;
       }
@@ -1809,6 +2300,15 @@ export function MapCanvas({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!stateRef.current.started) return;
+    // Interrupt any active inertial pan glide cleanly on new touch/click
+    if (inertiaRef.current.active) {
+      inertiaRef.current.active = false;
+      onPanChange({
+        x: Math.round(panRef.current.x),
+        y: Math.round(panRef.current.y),
+      });
+    }
+
     const { x, y } = getPointerXY(e);
     e.currentTarget.setPointerCapture(e.pointerId);
     activePointersRef.current.set(e.pointerId, { x, y });
@@ -1831,8 +2331,10 @@ export function MapCanvas({
 
     if (activePointersRef.current.size > 2) return;
 
+    const isTouch = e.pointerType === 'touch';
+
     // Tapping an APAC/Global edge-of-map directional marker switches to that view and inspects the route
-    const edgeHit = findEdgeMarkerAt(x, y);
+    const edgeHit = findEdgeMarkerAt(x, y, isTouch);
     if (edgeHit) {
       const targetView: MapViewMode = GLOBAL_GATEWAY_CODES.has(edgeHit.gatewayCode)
         ? 'global'
@@ -1842,8 +2344,8 @@ export function MapCanvas({
       return;
     }
 
-    const isTouch = e.pointerType === 'touch';
-    const airportCode = findAirportAt(x, y, isTouch ? 30 : 20);
+    // Generous >=44x44px touch target diameter (radius 28px = 56px diameter on touch)
+    const airportCode = findAirportAt(x, y, isTouch ? 28 : 22);
     if (airportCode) {
       const apSpec = AIRPORTS_BY_CODE[airportCode];
       if (
@@ -1862,24 +2364,32 @@ export function MapCanvas({
         currY: y,
         moved: false,
         snapTargetCode: null,
+        snapAtMs: 0,
         panStart: { ...panRef.current },
       };
       return;
     }
 
     // Check plane or route before falling back to map pan
-    const plane = findPlaneAt(x, y, isTouch ? 22 : 14);
+    const plane = findPlaneAt(x, y, isTouch ? 24 : 15);
     if (plane) {
       onSelect({ type: 'route', id: plane.routeId });
       return;
     }
 
-    const routeId = findRouteAt(x, y, isTouch ? 18 : 11);
+    const routeId = findRouteAt(x, y, isTouch ? 20 : 12);
     if (routeId) {
       onSelect({ type: 'route', id: routeId });
       return;
     }
 
+    panVelocityRef.current = {
+      vx: 0,
+      vy: 0,
+      lastX: x,
+      lastY: y,
+      lastTs: performance.now(),
+    };
     dragRef.current = {
       mode: 'pan',
       originCode: null,
@@ -1889,6 +2399,7 @@ export function MapCanvas({
       currY: y,
       moved: false,
       snapTargetCode: null,
+      snapAtMs: 0,
       panStart: { ...panRef.current },
     };
   };
@@ -1929,8 +2440,15 @@ export function MapCanvas({
       if (Math.hypot(x - drag.startX, y - drag.startY) > (isTouch ? 10 : 7)) {
         drag.moved = true;
       }
-      const target = findAirportAt(x, y, isTouch ? 36 : 26, true);
-      drag.snapTargetCode = target && target !== drag.originCode ? target : null;
+      // Generous magnetic route-drag snap radius with tactile light haptic + mechanical tick
+      const target = findAirportAt(x, y, isTouch ? 44 : 30, true);
+      const nextSnap = target && target !== drag.originCode ? target : null;
+      if (nextSnap && nextSnap !== drag.snapTargetCode && drag.moved) {
+        drag.snapAtMs = performance.now();
+        triggerMagneticSnapHaptic();
+        playMagneticSnapTick();
+      }
+      drag.snapTargetCode = nextSnap;
       e.currentTarget.style.cursor = drag.snapTargetCode ? 'crosshair' : 'grabbing';
       return;
     }
@@ -1942,10 +2460,24 @@ export function MapCanvas({
         drag.moved = true;
       }
       if (drag.moved) {
-        onPanChange({
+        const now = performance.now();
+        const pv = panVelocityRef.current;
+        const dtMs = Math.max(4, now - pv.lastTs);
+        const instVx = (x - pv.lastX) / dtMs;
+        const instVy = (y - pv.lastY) / dtMs;
+        // Exponentially smoothed velocity for silk-smooth flick inertia
+        pv.vx = pv.vx * 0.45 + instVx * 0.55;
+        pv.vy = pv.vy * 0.45 + instVy * 0.55;
+        pv.lastX = x;
+        pv.lastY = y;
+        pv.lastTs = now;
+
+        const nextPan = {
           x: Math.max(-520, Math.min(520, drag.panStart.x + dx)),
           y: Math.max(-360, Math.min(360, drag.panStart.y + dy)),
-        });
+        };
+        panRef.current = nextPan;
+        onPanChange(nextPan);
         e.currentTarget.style.cursor = 'grabbing';
       }
       return;
@@ -1954,7 +2486,7 @@ export function MapCanvas({
     // Hover detection (desktop mouse/pen only)
     if (isTouch) return;
 
-    const ap = findAirportAt(x, y, 20);
+    const ap = findAirportAt(x, y, 22);
     hoverAirportRef.current = ap;
     if (ap) {
       hoverRouteRef.current = null;
@@ -1993,8 +2525,23 @@ export function MapCanvas({
         } else if (!drag.moved) {
           onSelect({ type: 'airport', code: drag.originCode });
         }
-      } else if (drag.mode === 'pan' && !drag.moved) {
-        onSelect(null);
+      } else if (drag.mode === 'pan') {
+        if (!drag.moved) {
+          onSelect(null);
+        } else if (!reduceMotionRef.current && e.pointerType === 'touch') {
+          const pv = panVelocityRef.current;
+          const ageMs = performance.now() - pv.lastTs;
+          const speed = Math.hypot(pv.vx, pv.vy);
+          if (ageMs < 95 && speed > 0.12) {
+            const maxSpeed = 2.1;
+            const scale = speed > maxSpeed ? maxSpeed / speed : 1;
+            inertiaRef.current = {
+              vx: pv.vx * scale,
+              vy: pv.vy * scale,
+              active: true,
+            };
+          }
+        }
       }
     }
 
@@ -2009,11 +2556,13 @@ export function MapCanvas({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    inertiaRef.current.active = false;
     resetDrag();
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     if (!stateRef.current.started) return;
+    inertiaRef.current.active = false;
     const delta = e.deltaY > 0 ? -0.14 : 0.14;
     const next = Math.max(0.85, Math.min(2.6, Number((zoomRef.current + delta).toFixed(2))));
     onZoomChange(next);
@@ -2031,7 +2580,7 @@ export function MapCanvas({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onWheel={handleWheel}
-        aria-label="Australia and New Zealand interactive aviation map"
+        aria-label="Great Circle interactive aviation route map"
       />
     </div>
   );

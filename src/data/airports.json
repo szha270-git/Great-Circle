@@ -31,7 +31,7 @@
     "leisureIndex": 8,
     "starterHub": true,
     "seasonProfile": "standard",
-    "labelOffset": [-12, 16]
+    "labelOffset": [-10, 17]
   },
   {
     "code": "BNE",
@@ -48,7 +48,7 @@
     "leisureIndex": 8,
     "starterHub": true,
     "seasonProfile": "standard",
-    "labelOffset": [12, -8]
+    "labelOffset": [12, -10]
   },
   {
     "code": "PER",
@@ -82,7 +82,7 @@
     "leisureIndex": 6,
     "starterHub": false,
     "seasonProfile": "standard",
-    "labelOffset": [12, -8]
+    "labelOffset": [-12, -8]
   },
   {
     "code": "OOL",
@@ -99,7 +99,7 @@
     "leisureIndex": 10,
     "starterHub": false,
     "seasonProfile": "tropical-winter",
-    "labelOffset": [12, 12]
+    "labelOffset": [12, 14]
   },
   {
     "code": "CBR",
@@ -116,7 +116,7 @@
     "leisureIndex": 4,
     "starterHub": false,
     "seasonProfile": "standard",
-    "labelOffset": [-12, -10]
+    "labelOffset": [-10, -14]
   },
   {
     "code": "HBA",

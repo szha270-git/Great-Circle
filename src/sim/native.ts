@@ -61,3 +61,19 @@ export function triggerCriticalOverflowHaptic(): void {
   lastOverflowHapticMs = now;
   void Haptics.notification({ type: NotificationType.Warning }).catch(() => {});
 }
+
+/**
+ * Light tactile tick when a dragged route preview magnetically snaps onto a destination airport.
+ */
+export function triggerMagneticSnapHaptic(): void {
+  if (!isNativeApp()) return;
+  void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
+}
+
+/**
+ * Crisp ink-stamp detent when pinning a city stamp in the Flight Logbook.
+ */
+export function triggerStampPinHaptic(): void {
+  if (!isNativeApp()) return;
+  void Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {});
+}

@@ -21,6 +21,7 @@ interface LogbookModalProps {
   state: GameState;
   logbook: LogbookState;
   initialTab?: LogbookTab;
+  reduceMotion?: boolean;
   onClose: () => void;
   onPullCapsule: () => GachaPullResult | null;
   onSetStampInk: (stampId: string, finish: StampInkFinish) => void;
@@ -32,6 +33,7 @@ export function LogbookModal({
   state,
   logbook,
   initialTab = 'achievements',
+  reduceMotion = false,
   onClose,
   onPullCapsule,
   onSetStampInk,
@@ -41,20 +43,39 @@ export function LogbookModal({
   const [tab, setTab] = useState<LogbookTab>(initialTab);
   const [turning, setTurning] = useState(false);
   const [lastPull, setLastPull] = useState<GachaPullResult | null>(null);
+  const [justPinnedId, setJustPinnedId] = useState<string | null>(null);
   const [selectedStampId, setSelectedStampId] = useState<string | null>(() => {
     if (logbook.pinnedStampId) return logbook.pinnedStampId;
     const owned = Object.keys(logbook.unlockedStamps);
     return owned[0] ?? null;
   });
   const timerRef = useRef<number | null>(null);
+  const pinTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
+      if (pinTimerRef.current !== null) {
+        window.clearTimeout(pinTimerRef.current);
+      }
     };
   }, []);
+
+  const handlePinStamp = (stampId: string) => {
+    const willPin = logbook.pinnedStampId !== stampId;
+    onTogglePinStamp(stampId);
+    if (willPin && !reduceMotion) {
+      setJustPinnedId(stampId);
+      if (pinTimerRef.current !== null) {
+        window.clearTimeout(pinTimerRef.current);
+      }
+      pinTimerRef.current = window.setTimeout(() => {
+        setJustPinnedId(null);
+      }, 360);
+    }
+  };
 
   const unlockedAchCount = Object.keys(logbook.unlockedAchievements).length;
   const unlockedStampCount = Object.keys(logbook.unlockedStamps).length;
@@ -74,7 +95,7 @@ export function LogbookModal({
       }
       setTurning(false);
       timerRef.current = null;
-    }, 480);
+    }, reduceMotion ? 90 : 480);
   };
 
   const activeStampId =
@@ -351,7 +372,8 @@ export function LogbookModal({
                           <button
                             type="button"
                             className="btn-outline"
-                            onClick={() => onTogglePinStamp(lastPull.item.spec.id)}
+                            aria-pressed={logbook.pinnedStampId === lastPull.item.spec.id}
+                            onClick={() => handlePinStamp(lastPull.item.spec.id)}
                           >
                             {logbook.pinnedStampId === lastPull.item.spec.id
                               ? 'Pinned to Header ✓'
@@ -361,6 +383,7 @@ export function LogbookModal({
                           <button
                             type="button"
                             className="btn-outline"
+                            aria-pressed={logbook.activeBlueprintId === lastPull.item.spec.id}
                             onClick={() =>
                               onToggleBlueprintLivery(lastPull.item.spec.id)
                             }
@@ -407,14 +430,19 @@ export function LogbookModal({
                     const finish = logbook.unlockedStamps[stamp.id] ?? 'charcoal';
                     const isSelected = activeStampId === stamp.id;
                     const isPinned = logbook.pinnedStampId === stamp.id;
+                    const isJustPinned = justPinnedId === stamp.id;
                     return (
                       <button
                         key={stamp.id}
                         type="button"
                         data-stamp-id={stamp.id}
+                        aria-label={`${stamp.city} (${stamp.code}) passport stamp${
+                          isPinned ? ', pinned' : isOwned ? '' : ', locked'
+                        }`}
+                        aria-pressed={isSelected}
                         className={`stamp-tile ${isOwned ? 'owned' : 'locked'} ${
                           isSelected ? 'selected' : ''
-                        }`}
+                        } ${isJustPinned ? 'stamp-just-pinned' : ''}`}
                         disabled={!isOwned}
                         onClick={() => setSelectedStampId(stamp.id)}
                       >
@@ -455,8 +483,9 @@ export function LogbookModal({
                             <button
                               id="pin-stamp-btn"
                               type="button"
+                              aria-pressed={isPinned}
                               className={`btn-outline ${isPinned ? 'active-pin' : ''}`}
-                              onClick={() => onTogglePinStamp(activeStampId)}
+                              onClick={() => handlePinStamp(activeStampId)}
                             >
                               {isPinned ? 'Pinned ✓' : 'Pin Favourite'}
                             </button>

@@ -26,16 +26,22 @@ import type {
 } from './sim/logbook';
 import {
   clearActiveRun,
+  loadAccessibilitySettings,
   loadActiveRun,
+  saveAccessibilitySettings,
   saveActiveRun,
 } from './sim/persistence';
-import type { LoadedActiveRun } from './sim/persistence';
+import type {
+  AccessibilitySettings,
+  LoadedActiveRun,
+} from './sim/persistence';
 import {
   initNativeBridge,
   triggerAchievementHaptic,
   triggerCriticalOverflowHaptic,
   triggerDispenserPullHaptic,
   triggerRouteOpenedHaptic,
+  triggerStampPinHaptic,
 } from './sim/native';
 import {
   acquireAircraftAction,
@@ -68,6 +74,7 @@ import {
   playFlapClack,
   playOverflowWarningChime,
   playRadarPing,
+  playStampThud,
   setAudioMuted,
   unlockAudio,
 } from './sim/sound';
@@ -113,6 +120,12 @@ export default function App() {
   const [logbookTab, setLogbookTab] = useState<LogbookTab>('achievements');
   const [manualOpen, setManualOpen] = useState(false);
   const [showRivals, setShowRivals] = useState(true);
+  const [rivalsLegendExpanded, setRivalsLegendExpanded] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 680 : true
+  );
+  const [accessibility, setAccessibility] = useState<AccessibilitySettings>(() =>
+    loadAccessibilitySettings()
+  );
   const [viewMode, setViewMode] = useState<MapViewMode>('anz');
   const [muted, setMuted] = useState(false);
   const [focusedAircraftId, setFocusedAircraftId] = useState<string | null>(null);
@@ -426,16 +439,33 @@ export default function App() {
     []
   );
 
+  const handleUpdateAccessibility = useCallback(
+    (patch: Partial<AccessibilitySettings>) => {
+      setAccessibility((prev) => {
+        const next = { ...prev, ...patch };
+        saveAccessibilitySettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
   const handleTogglePinStamp = useCallback((stampId: string) => {
     const cur = logbookRef.current;
     if (!(stampId in cur.unlockedStamps)) return;
+    const isPinning = cur.pinnedStampId !== stampId;
     const updated: LogbookState = {
       ...cur,
-      pinnedStampId: cur.pinnedStampId === stampId ? null : stampId,
+      pinnedStampId: isPinning ? stampId : null,
     };
     logbookRef.current = updated;
     saveLogbook(updated);
     setLogbook(updated);
+    if (isPinning) {
+      unlockAudio();
+      triggerStampPinHaptic();
+      playStampThud();
+    }
   }, []);
 
   const handleToggleBlueprintLivery = useCallback((blueprintId: string) => {
@@ -1028,7 +1058,13 @@ export default function App() {
   ).length;
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      data-differentiate-color={
+        accessibility.differentiateWithoutColour ? 'true' : undefined
+      }
+      data-reduce-motion={accessibility.reduceMotion ? 'true' : undefined}
+    >
       <SplitFlapBar
         state={state}
         logbook={logbook}
@@ -1099,6 +1135,8 @@ export default function App() {
         viewMode={viewMode}
         zoom={zoom}
         pan={pan}
+        differentiateWithoutColour={accessibility.differentiateWithoutColour}
+        reduceMotion={accessibility.reduceMotion}
         onPanChange={setPan}
         onZoomChange={setZoom}
         onSwitchViewMode={handleSwitchViewMode}
@@ -1209,6 +1247,8 @@ export default function App() {
       {manualOpen ? (
         <OpsManualModal
           fuelPriceTier={state.fuelPriceTier}
+          accessibility={accessibility}
+          onUpdateAccessibility={handleUpdateAccessibility}
           canReturnToMenu={state.started && !state.gameOver}
           onReturnToMenu={handleReturnToMenu}
           onClose={() => setManualOpen(false)}
@@ -1220,6 +1260,7 @@ export default function App() {
           state={state}
           logbook={logbook}
           initialTab={logbookTab}
+          reduceMotion={accessibility.reduceMotion}
           onClose={() => setLogbookOpen(false)}
           onPullCapsule={handlePullCapsule}
           onSetStampInk={handleSetStampInk}
@@ -1279,159 +1320,248 @@ export default function App() {
 
       {state.started ? (
         <>
-          <div className="map-controls-stack">
+          <div
+            className="instrument-dock-wrap"
+            data-testid="bottom-instrument-dock"
+          >
             {state.apacEligible && !state.apacUnlocked ? (
               <button
                 id="unlock-apac-btn"
                 type="button"
                 className="apac-unlock-pill"
                 onClick={handleUnlockApac}
+                aria-label="Unlock Asia-Pacific international gateways"
               >
                 <span className="apac-unlock-dot" aria-hidden="true" />
                 <span>Milestone Ready · Unlock APAC Gateways (NAN, DPS, SIN, TPE, HKG, HND)</span>
               </button>
             ) : null}
 
-            <div className="map-controls">
-              <button
-                id="toggle-fleet-btn"
-                type="button"
-                className={`control-pill ${fleetDrawerOpen ? 'active' : ''}`}
-                onClick={() => setFleetDrawerOpen((v) => !v)}
-              >
-                <span>Fleet &amp; Hangar</span>
-                <span className="mono">({state.fleet.length})</span>
-                {aogCount > 0 ? (
-                  <span className="idle-pip aog">{aogCount} AOG</span>
-                ) : idleCount > 0 ? (
-                  <span className="idle-pip">{idleCount} IDLE</span>
+            <div className="instrument-dock-row">
+              <div className="instrument-dock-tray" role="toolbar" aria-label="Map instrument dock">
+                {showRivals ? (
+                  <div
+                    id="rivals-legend-chip"
+                    className={`dock-rivals-strip ${rivalsLegendExpanded ? 'expanded' : 'collapsed'}`}
+                    role="status"
+                    aria-label="Active rival airlines"
+                  >
+                    {rivalsLegendExpanded ? (
+                      <>
+                        <div className="dock-rivals-list">
+                          {state.rivals.map((rival) => (
+                            <span key={rival.id} className="rival-legend-item">
+                              <span
+                                className="rival-line-swatch"
+                                style={{ borderColor: rival.color }}
+                                aria-hidden="true"
+                              />
+                              <span className="rival-legend-name">{rival.name}</span>
+                              <span className="rival-legend-count mono">
+                                ({rival.routes.length})
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                        <button
+                          id="collapse-rivals-legend-btn"
+                          type="button"
+                          className="dock-strip-toggle mono"
+                          onClick={() => setRivalsLegendExpanded(false)}
+                          aria-label="Collapse rival airlines legend"
+                          aria-expanded="true"
+                          title="Collapse legend"
+                        >
+                          ▾
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        id="expand-rivals-legend-btn"
+                        type="button"
+                        className="dock-rivals-summary-btn"
+                        onClick={() => setRivalsLegendExpanded(true)}
+                        aria-label={`Show ${state.rivals.length} active rival airlines`}
+                        aria-expanded="false"
+                      >
+                        <span className="dock-rivals-swatches" aria-hidden="true">
+                          {state.rivals.map((r) => (
+                            <span
+                              key={r.id}
+                              className="dock-swatch-dot"
+                              style={{ background: r.color }}
+                            />
+                          ))}
+                        </span>
+                        <span className="mono">{state.rivals.length} Rivals active</span>
+                        <span className="dock-strip-chevron" aria-hidden="true">▴</span>
+                      </button>
+                    )}
+                  </div>
                 ) : null}
-              </button>
 
-              <div
-                className="view-toggle-group"
-                data-testid="map-view-toggle"
-                role="group"
-                aria-label="Map region view"
-              >
-                <button
-                  id="view-anz-btn"
-                  type="button"
-                  aria-pressed={viewMode === 'anz'}
-                  className={`view-toggle-btn mono ${viewMode === 'anz' ? 'active' : ''}`}
-                  onClick={() => handleSwitchViewMode('anz')}
-                  title="Australia & New Zealand map view"
-                >
-                  ANZ
-                </button>
-                <button
-                  id="view-apac-btn"
-                  type="button"
-                  aria-pressed={viewMode === 'apac'}
-                  className={`view-toggle-btn mono ${viewMode === 'apac' ? 'active' : ''}`}
-                  onClick={() => handleSwitchViewMode('apac')}
-                  title={
-                    state.apacUnlocked
-                      ? 'Asia-Pacific international map view'
-                      : 'Preview Asia-Pacific gateways'
-                  }
-                >
-                  APAC
-                  {state.apacEligible && !state.apacUnlocked ? (
-                    <span className="view-ready-dot" aria-hidden="true" />
-                  ) : null}
-                </button>
-                <button
-                  id="view-global-btn"
-                  type="button"
-                  aria-pressed={viewMode === 'global'}
-                  className={`view-toggle-btn mono ${viewMode === 'global' ? 'active' : ''}`}
-                  onClick={() => handleSwitchViewMode('global')}
-                  title={
-                    state.globalUnlocked
-                      ? 'Global intercontinental map view (Middle East, Europe, North America)'
-                      : 'Preview Global intercontinental gateways (unlock with long-haul widebody)'
-                  }
-                >
-                  GLOBAL
-                  {state.globalEligible && !state.globalUnlocked ? (
-                    <span className="view-ready-dot" aria-hidden="true" />
-                  ) : null}
-                </button>
+                <div className="instrument-dock-main">
+                  <button
+                    id="toggle-fleet-btn"
+                    type="button"
+                    aria-pressed={fleetDrawerOpen}
+                    aria-label={`Fleet and Hangar, ${state.fleet.length} aircraft${
+                      aogCount > 0
+                        ? `, ${aogCount} grounded`
+                        : idleCount > 0
+                        ? `, ${idleCount} idle`
+                        : ''
+                    }`}
+                    className={`dock-action-btn dock-fleet-btn ${
+                      fleetDrawerOpen ? 'active' : ''
+                    }`}
+                    onClick={() => setFleetDrawerOpen((v) => !v)}
+                  >
+                    <span className="dock-label-desktop">Fleet &amp; Hangar</span>
+                    <span className="dock-label-mobile">Fleet</span>
+                    <span className="mono dock-count">({state.fleet.length})</span>
+                    {aogCount > 0 ? (
+                      <span className="idle-pip aog">{aogCount} AOG</span>
+                    ) : idleCount > 0 ? (
+                      <span className="idle-pip">{idleCount} IDLE</span>
+                    ) : null}
+                  </button>
+
+                  <span className="dock-divider" aria-hidden="true" />
+
+                  <div
+                    className="dock-view-segment"
+                    data-testid="map-view-toggle"
+                    role="group"
+                    aria-label="Map region view"
+                  >
+                    <button
+                      id="view-anz-btn"
+                      type="button"
+                      aria-pressed={viewMode === 'anz'}
+                      aria-label="Australia and New Zealand map view"
+                      className={`view-toggle-btn mono ${viewMode === 'anz' ? 'active' : ''}`}
+                      onClick={() => handleSwitchViewMode('anz')}
+                      title="Australia & New Zealand map view"
+                    >
+                      ANZ
+                    </button>
+                    <button
+                      id="view-apac-btn"
+                      type="button"
+                      aria-pressed={viewMode === 'apac'}
+                      aria-label={
+                        state.apacUnlocked
+                          ? 'Asia-Pacific international map view'
+                          : 'Preview Asia-Pacific gateways'
+                      }
+                      className={`view-toggle-btn mono ${viewMode === 'apac' ? 'active' : ''}`}
+                      onClick={() => handleSwitchViewMode('apac')}
+                      title={
+                        state.apacUnlocked
+                          ? 'Asia-Pacific international map view'
+                          : 'Preview Asia-Pacific gateways'
+                      }
+                    >
+                      APAC
+                      {state.apacEligible && !state.apacUnlocked ? (
+                        <span className="view-ready-dot" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                    <button
+                      id="view-global-btn"
+                      type="button"
+                      aria-pressed={viewMode === 'global'}
+                      aria-label={
+                        state.globalUnlocked
+                          ? 'Global intercontinental map view'
+                          : 'Preview Global intercontinental gateways'
+                      }
+                      className={`view-toggle-btn mono ${viewMode === 'global' ? 'active' : ''}`}
+                      onClick={() => handleSwitchViewMode('global')}
+                      title={
+                        state.globalUnlocked
+                          ? 'Global intercontinental map view (Middle East, Europe, North America)'
+                          : 'Preview Global intercontinental gateways (unlock with long-haul widebody)'
+                      }
+                    >
+                      GLOBAL
+                      {state.globalEligible && !state.globalUnlocked ? (
+                        <span className="view-ready-dot" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                  </div>
+
+                  <span className="dock-divider" aria-hidden="true" />
+
+                  <button
+                    id="toggle-rivals-btn"
+                    type="button"
+                    aria-pressed={showRivals}
+                    aria-label={`Rival airline corridors: ${showRivals ? 'On' : 'Off'}`}
+                    className={`dock-action-btn dock-rivals-btn ${
+                      showRivals ? 'active' : 'off'
+                    }`}
+                    onClick={() => setShowRivals((v) => !v)}
+                    title="Toggle rival airline corridors"
+                  >
+                    <span
+                      className={`rivals-toggle-dot ${showRivals ? 'on' : 'off'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="dock-label-desktop">
+                      Rivals: {showRivals ? 'ON' : 'OFF'}
+                    </span>
+                    <span className="dock-label-mobile">Rivals</span>
+                  </button>
+                </div>
               </div>
 
-              <button
-                id="toggle-rivals-btn"
-                type="button"
-                aria-pressed={showRivals}
-                className={`control-pill rivals-toggle ${showRivals ? 'active' : 'off'}`}
-                onClick={() => setShowRivals((v) => !v)}
-                title="Toggle rival airline corridors"
+              <div
+                id="zoom-controls-rail"
+                className="dock-zoom-rail"
+                role="group"
+                aria-label="Map zoom controls"
               >
-                <span
-                  className={`rivals-toggle-dot ${showRivals ? 'on' : 'off'}`}
-                  aria-hidden="true"
-                />
-                <span>Rivals: {showRivals ? 'ON' : 'OFF'}</span>
-              </button>
-
-              <div className="zoom-group" role="group" aria-label="Map zoom controls">
                 <button
-                  id="zoom-out-btn"
+                  id="zoom-in-btn"
                   type="button"
                   className="zoom-btn"
-                  onClick={() => setZoom((z) => Math.max(0.85, Number((z - 0.2).toFixed(2))))}
-                  title="Zoom out"
+                  onClick={() =>
+                    setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))
+                  }
+                  aria-label="Zoom in map"
+                  title="Zoom in"
                 >
-                  −
+                  +
                 </button>
                 <button
                   id="zoom-reset-btn"
                   type="button"
-                  className="zoom-btn"
-                  style={{ width: 34, fontSize: 10 }}
+                  className="zoom-btn zoom-reset"
                   onClick={() => {
                     setZoom(1);
                     setPan({ x: 0, y: 0 });
                   }}
+                  aria-label={`Reset ${viewMode.toUpperCase()} map zoom to 1x`}
                   title={`Reset ${viewMode.toUpperCase()} zoom`}
                 >
                   1×
                 </button>
                 <button
-                  id="zoom-in-btn"
+                  id="zoom-out-btn"
                   type="button"
                   className="zoom-btn"
-                  onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
-                  title="Zoom in"
+                  onClick={() =>
+                    setZoom((z) => Math.max(0.85, Number((z - 0.2).toFixed(2))))
+                  }
+                  aria-label="Zoom out map"
+                  title="Zoom out"
                 >
-                  +
+                  −
                 </button>
               </div>
             </div>
-
-            {showRivals ? (
-              <div
-                id="rivals-legend-chip"
-                className="rivals-legend-chip"
-                role="status"
-                aria-label="Active rival airlines"
-              >
-                {state.rivals.map((rival) => (
-                  <span key={rival.id} className="rival-legend-item">
-                    <span
-                      className="rival-line-swatch"
-                      style={{ borderColor: rival.color }}
-                      aria-hidden="true"
-                    />
-                    <span className="rival-legend-name">{rival.name}</span>
-                    <span className="rival-legend-count mono">
-                      ({rival.routes.length} {rival.routes.length === 1 ? 'route' : 'routes'})
-                    </span>
-                  </span>
-                ))}
-              </div>
-            ) : null}
           </div>
 
           <div className="map-hint-bar" aria-hidden="true">

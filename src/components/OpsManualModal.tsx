@@ -1,8 +1,11 @@
 import { FUEL_PRICE_CONFIG, SERVICE_TIER_CONFIG } from '../sim/catalog';
+import type { AccessibilitySettings } from '../sim/persistence';
 import type { FuelPriceTier, ServiceTier } from '../types/game';
 
 interface OpsManualModalProps {
   fuelPriceTier: FuelPriceTier;
+  accessibility: AccessibilitySettings;
+  onUpdateAccessibility: (patch: Partial<AccessibilitySettings>) => void;
   canReturnToMenu?: boolean;
   onReturnToMenu?: () => void;
   onClose: () => void;
@@ -12,6 +15,8 @@ const TIERS: ServiceTier[] = ['full-service', 'low-cost', 'extra-low-cost'];
 
 export function OpsManualModal({
   fuelPriceTier,
+  accessibility,
+  onUpdateAccessibility,
   canReturnToMenu = false,
   onReturnToMenu,
   onClose,
@@ -66,6 +71,70 @@ export function OpsManualModal({
               </button>
             </div>
           ) : null}
+
+          <section
+            className="manual-section a11y-card"
+            aria-labelledby="a11y-section-title"
+            data-testid="accessibility-section"
+          >
+            <div className="a11y-section-head">
+              <h3 id="a11y-section-title">Accessibility &amp; Display</h3>
+              <span className="badge neutral mono">SAVED</span>
+            </div>
+
+            <div className="a11y-toggle-list">
+              <div className="a11y-toggle-row">
+                <div className="a11y-toggle-copy">
+                  <strong id="label-differentiate-color">Differentiate without colour</strong>
+                  <span className="row-sub">
+                    Adds double-weight player tracks, braided gold tag arcs, short-dash rivals, and high-contrast warning glyphs alongside colour.
+                  </span>
+                </div>
+                <button
+                  id="toggle-differentiate-color"
+                  type="button"
+                  role="switch"
+                  aria-checked={accessibility.differentiateWithoutColour}
+                  aria-labelledby="label-differentiate-color"
+                  className={`archival-switch ${
+                    accessibility.differentiateWithoutColour ? 'on' : ''
+                  }`}
+                  onClick={() =>
+                    onUpdateAccessibility({
+                      differentiateWithoutColour:
+                        !accessibility.differentiateWithoutColour,
+                    })
+                  }
+                >
+                  <span className="archival-switch-thumb" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="a11y-toggle-row">
+                <div className="a11y-toggle-copy">
+                  <strong id="label-reduce-motion">Reduce motion</strong>
+                  <span className="row-sub">
+                    Calms pulsing overflow rings, disables map pan momentum, and simplifies modal and capsule transitions.
+                  </span>
+                </div>
+                <button
+                  id="toggle-reduce-motion"
+                  type="button"
+                  role="switch"
+                  aria-checked={accessibility.reduceMotion}
+                  aria-labelledby="label-reduce-motion"
+                  className={`archival-switch ${accessibility.reduceMotion ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdateAccessibility({
+                      reduceMotion: !accessibility.reduceMotion,
+                    })
+                  }
+                >
+                  <span className="archival-switch-thumb" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </section>
 
           <section className="manual-section">
             <h3>1. Demand, Growth &amp; 1-Stop Hubs</h3>

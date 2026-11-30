@@ -724,3 +724,79 @@ export function clearActiveRun(): void {
     // Ignore storage errors
   }
 }
+
+export const ACCESSIBILITY_STORAGE_KEY = 'great_circle_accessibility_v1';
+
+export interface AccessibilitySettings {
+  differentiateWithoutColour: boolean;
+  reduceMotion: boolean;
+}
+
+export function getSystemPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+export function loadAccessibilitySettings(): AccessibilitySettings {
+  const defaultReduce = getSystemPrefersReducedMotion();
+  if (typeof window === 'undefined') {
+    return {
+      differentiateWithoutColour: false,
+      reduceMotion: defaultReduce,
+    };
+  }
+  try {
+    const raw = window.localStorage.getItem(ACCESSIBILITY_STORAGE_KEY);
+    if (!raw) {
+      return {
+        differentiateWithoutColour: false,
+        reduceMotion: defaultReduce,
+      };
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) {
+      return {
+        differentiateWithoutColour: false,
+        reduceMotion: defaultReduce,
+      };
+    }
+    return {
+      differentiateWithoutColour:
+        typeof parsed.differentiateWithoutColour === 'boolean'
+          ? parsed.differentiateWithoutColour
+          : false,
+      reduceMotion:
+        typeof parsed.reduceMotion === 'boolean'
+          ? parsed.reduceMotion
+          : defaultReduce,
+    };
+  } catch {
+    return {
+      differentiateWithoutColour: false,
+      reduceMotion: defaultReduce,
+    };
+  }
+}
+
+export function saveAccessibilitySettings(
+  settings: AccessibilitySettings
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      ACCESSIBILITY_STORAGE_KEY,
+      JSON.stringify({
+        differentiateWithoutColour: Boolean(settings.differentiateWithoutColour),
+        reduceMotion: Boolean(settings.reduceMotion),
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}

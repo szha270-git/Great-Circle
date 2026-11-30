@@ -225,3 +225,71 @@ export function playDispenserTurn(): void {
   bell.start(bellStart);
   bell.stop(bellStart + 0.45);
 }
+
+/**
+ * Crisp, quiet mechanical detent tick when a route drag magnetically snaps onto an airport.
+ */
+export function playMagneticSnapTick(): void {
+  if (isMuted) return;
+  const ctx = ensureContext();
+  if (!ctx || ctx.state !== 'running') return;
+
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(1180, now);
+  osc.frequency.exponentialRampToValueAtTime(420, now + 0.018);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.038, now + 0.003);
+  gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.022);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.026);
+}
+
+/**
+ * Soft archival paper-and-rubber ink-stamp thud when pinning a city stamp in the Logbook.
+ */
+export function playStampThud(): void {
+  if (isMuted) return;
+  const ctx = ensureContext();
+  if (!ctx || ctx.state !== 'running') return;
+
+  const now = ctx.currentTime;
+
+  // Low muffled rubber-on-paper body thud
+  const body = ctx.createOscillator();
+  const bodyGain = ctx.createGain();
+  body.type = 'sine';
+  body.frequency.setValueAtTime(145, now);
+  body.frequency.exponentialRampToValueAtTime(52, now + 0.075);
+
+  bodyGain.gain.setValueAtTime(0.0001, now);
+  bodyGain.gain.linearRampToValueAtTime(0.11, now + 0.006);
+  bodyGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+
+  body.connect(bodyGain);
+  bodyGain.connect(ctx.destination);
+  body.start(now);
+  body.stop(now + 0.095);
+
+  // Subtle crisp wooden handle tap transient
+  const tap = ctx.createOscillator();
+  const tapGain = ctx.createGain();
+  tap.type = 'triangle';
+  tap.frequency.setValueAtTime(560, now);
+  tap.frequency.exponentialRampToValueAtTime(190, now + 0.022);
+
+  tapGain.gain.setValueAtTime(0.045, now);
+  tapGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
+
+  tap.connect(tapGain);
+  tapGain.connect(ctx.destination);
+  tap.start(now);
+  tap.stop(now + 0.032);
+}
