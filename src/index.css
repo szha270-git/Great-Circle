@@ -617,6 +617,11 @@ button:disabled {
   align-items: center;
   gap: 9px;
   animation: fadeSlideUp 200ms ease;
+  pointer-events: none;
+}
+
+.notice-banner button {
+  pointer-events: auto;
 }
 
 .notice-banner.warn {
@@ -3766,6 +3771,11 @@ button:disabled {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+  pointer-events: none;
+}
+
+.instrument-dock-row > * {
+  pointer-events: auto;
 }
 
 .instrument-dock-tray {

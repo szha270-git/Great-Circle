@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   ALL_COASTLINES,
   ANZ_COASTLINES,
@@ -60,6 +60,7 @@ interface MapCanvasProps {
   viewMode: MapViewMode;
   zoom: number;
   pan: { x: number; y: number };
+  overlayActive?: boolean;
   differentiateWithoutColour?: boolean;
   reduceMotion?: boolean;
   onPanChange: (next: { x: number; y: number }) => void;
@@ -67,6 +68,34 @@ interface MapCanvasProps {
   onSwitchViewMode: (mode: MapViewMode) => void;
   onSelect: (sel: Selection) => void;
   onCreateRoute: (fromCode: string, toCode: string) => void;
+}
+
+const STALE_POINTER_MS = 10_000;
+const MIN_PINCH_DIST_PX = 4;
+
+function clampFinite(
+  value: number,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
+function sanitizePan(
+  pan: { x: number; y: number },
+  fallback = { x: 0, y: 0 }
+): { x: number; y: number } {
+  return {
+    x: clampFinite(pan.x, -520, 520, fallback.x),
+    y: clampFinite(pan.y, -360, 360, fallback.y),
+  };
+}
+
+function sanitizeZoom(zoom: number, fallback = 1): number {
+  const safe = clampFinite(zoom, 0.85, 2.6, fallback);
+  return Number(safe.toFixed(2));
 }
 
 interface DragState {
@@ -215,6 +244,7 @@ export function MapCanvas({
   viewMode,
   zoom,
   pan,
+  overlayActive = false,
   differentiateWithoutColour = false,
   reduceMotion = false,
   onPanChange,
@@ -232,8 +262,8 @@ export function MapCanvas({
   const focusedAcRef = useRef(focusedAircraftId);
   const showRivalsRef = useRef(showRivals);
   const viewModeRef = useRef<MapViewMode>(viewMode);
-  const zoomRef = useRef(zoom);
-  const panRef = useRef(pan);
+  const zoomRef = useRef(sanitizeZoom(zoom));
+  const panRef = useRef(sanitizePan(pan));
   const differentiateColorRef = useRef(differentiateWithoutColour);
   const reduceMotionRef = useRef(reduceMotion);
   const onPanChangeRef = useRef(onPanChange);
@@ -266,23 +296,25 @@ export function MapCanvas({
     hoveredHubRef.current = hoveredHubCode;
     focusedAcRef.current = focusedAircraftId;
     showRivalsRef.current = showRivals;
-    if (viewModeRef.current !== viewMode || zoomRef.current !== zoom) {
-      inertiaRef.current.active = false;
-      globeSpinInertiaRef.current.active = false;
+    const safeZoom = sanitizeZoom(zoom, zoomRef.current);
+    const safePan = sanitizePan(pan, panRef.current);
+    if (viewModeRef.current !== viewMode || zoomRef.current !== safeZoom) {
+      inertiaRef.current = { vx: 0, vy: 0, active: false };
+      globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
     }
     if (viewMode === 'globe' && viewModeRef.current !== 'globe') {
       globeRotationRef.current = getNetworkGlobeCenter(state);
     }
     viewModeRef.current = viewMode;
-    zoomRef.current = zoom;
+    zoomRef.current = safeZoom;
     if (!inertiaRef.current.active) {
-      panRef.current = pan;
+      panRef.current = safePan;
     }
     differentiateColorRef.current = differentiateWithoutColour;
     reduceMotionRef.current = reduceMotion;
     if (reduceMotion) {
-      inertiaRef.current.active = false;
-      globeSpinInertiaRef.current.active = false;
+      inertiaRef.current = { vx: 0, vy: 0, active: false };
+      globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
     }
     onPanChangeRef.current = onPanChange;
   }, [
@@ -369,18 +401,20 @@ export function MapCanvas({
 
       // Damped native-grade pan momentum on touch flick (disabled under Reduce motion)
       if (inertiaRef.current.active) {
-        if (calmMotion || drag.mode !== 'none' || curViewMode === 'globe') {
-          inertiaRef.current.active = false;
+        const { vx, vy } = inertiaRef.current;
+        if (
+          calmMotion ||
+          drag.mode !== 'none' ||
+          curViewMode === 'globe' ||
+          !Number.isFinite(vx) ||
+          !Number.isFinite(vy)
+        ) {
+          inertiaRef.current = { vx: 0, vy: 0, active: false };
         } else {
-          const dtMs = dt * 1000;
-          const nextX = Math.max(
-            -520,
-            Math.min(520, panRef.current.x + inertiaRef.current.vx * dtMs)
-          );
-          const nextY = Math.max(
-            -360,
-            Math.min(360, panRef.current.y + inertiaRef.current.vy * dtMs)
-          );
+          const dtMs = Math.max(1, Number.isFinite(dt) ? dt * 1000 : 16.67);
+          const safeCur = sanitizePan(panRef.current);
+          const nextX = clampFinite(safeCur.x + vx * dtMs, -520, 520, safeCur.x);
+          const nextY = clampFinite(safeCur.y + vy * dtMs, -360, 360, safeCur.y);
           if (nextX === -520 || nextX === 520) inertiaRef.current.vx = 0;
           if (nextY === -360 || nextY === 360) inertiaRef.current.vy = 0;
           panRef.current = { x: nextX, y: nextY };
@@ -390,7 +424,7 @@ export function MapCanvas({
           inertiaRef.current.vy *= damp;
 
           if (Math.hypot(inertiaRef.current.vx, inertiaRef.current.vy) < 0.025) {
-            inertiaRef.current.active = false;
+            inertiaRef.current = { vx: 0, vy: 0, active: false };
             onPanChangeRef.current({
               x: Math.round(panRef.current.x),
               y: Math.round(panRef.current.y),
@@ -399,7 +433,7 @@ export function MapCanvas({
         }
       }
 
-      if (st.started && st.speed > 0) {
+      if (st.started && st.speed > 0 && Number.isFinite(dt) && dt > 0) {
         simClockRef.current += dt * st.speed;
       }
 
@@ -413,19 +447,23 @@ export function MapCanvas({
       // 3D Matte-Paper Orthographic Globe Branch
       if (curViewMode === 'globe') {
         if (globeSpinInertiaRef.current.active) {
-          if (calmMotion || drag.mode !== 'none') {
-            globeSpinInertiaRef.current.active = false;
+          const { vLon, vLat } = globeSpinInertiaRef.current;
+          if (
+            calmMotion ||
+            drag.mode !== 'none' ||
+            !Number.isFinite(vLon) ||
+            !Number.isFinite(vLat)
+          ) {
+            globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
           } else {
-            const dtMs = dt * 1000;
+            const dtMs = Math.max(1, Number.isFinite(dt) ? dt * 1000 : 16.67);
             const rot = globeRotationRef.current;
-            const nextLat = clampGlobeLat(
-              rot.lat + globeSpinInertiaRef.current.vLat * dtMs
-            );
+            const nextLat = clampGlobeLat(rot.lat + vLat * dtMs);
             if (nextLat === -68 || nextLat === 68) {
               globeSpinInertiaRef.current.vLat = 0;
             }
             globeRotationRef.current = {
-              lon: normalizeLon(rot.lon + globeSpinInertiaRef.current.vLon * dtMs),
+              lon: normalizeLon(rot.lon + vLon * dtMs),
               lat: nextLat,
             };
             const damp = Math.pow(0.925, dtMs / 16.67);
@@ -437,7 +475,7 @@ export function MapCanvas({
                 globeSpinInertiaRef.current.vLat
               ) < 0.004
             ) {
-              globeSpinInertiaRef.current.active = false;
+              globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
             }
           }
         }
@@ -2317,8 +2355,10 @@ export function MapCanvas({
     };
   }, []);
 
-  // Multi-touch pointer tracking for native two-finger pinch-zoom on mobile
-  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  // Multi-touch pointer tracking for native two-finger pinch-zoom on mobile (timestamped for stale self-healing)
+  const activePointersRef = useRef<
+    Map<number, { x: number; y: number; ts: number }>
+  >(new Map());
   const pinchStartRef = useRef<{
     dist: number;
     midX: number;
@@ -2328,7 +2368,29 @@ export function MapCanvas({
     panY: number;
   } | null>(null);
 
-  const resetDrag = () => {
+  const safeReleaseCapture = (
+    el: HTMLCanvasElement | null,
+    pointerId: number
+  ) => {
+    if (!el) return;
+    try {
+      if (el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore WebKit errors when releasing already-ended or synthetic pointers
+    }
+  };
+
+  const safeSetCapture = (el: HTMLCanvasElement, pointerId: number) => {
+    try {
+      el.setPointerCapture(pointerId);
+    } catch {
+      // Ignore WebKit errors on synthetic or already-released pointers
+    }
+  };
+
+  const resetDrag = useCallback(() => {
     dragRef.current = {
       mode: 'none',
       originCode: null,
@@ -2339,10 +2401,73 @@ export function MapCanvas({
       moved: false,
       snapTargetCode: null,
       snapAtMs: 0,
-      panStart: { ...panRef.current },
+      panStart: { ...sanitizePan(panRef.current) },
       globeStart: { ...globeRotationRef.current },
     };
-  };
+  }, []);
+
+  /**
+   * Single unified cleanup helper for all pointer, drag, pinch, capture, and inertia state.
+   * Prevents stranded touches on iOS WKWebView when gestures are cancelled, interrupted by
+   * modals/drawers, or backgrounded.
+   */
+  const resetInteractionState = useCallback(
+    (commitPan = false) => {
+      const canvas = canvasRef.current;
+      const hadInertia = inertiaRef.current.active;
+
+      for (const pointerId of activePointersRef.current.keys()) {
+        safeReleaseCapture(canvas, pointerId);
+      }
+      activePointersRef.current.clear();
+      pinchStartRef.current = null;
+      inertiaRef.current = { vx: 0, vy: 0, active: false };
+      globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
+      panVelocityRef.current = { vx: 0, vy: 0, lastX: 0, lastY: 0, lastTs: 0 };
+      globeDragVelRef.current = { vLon: 0, vLat: 0, lastX: 0, lastY: 0, lastTs: 0 };
+      resetDrag();
+
+      if (canvas) {
+        canvas.style.cursor = 'grab';
+        canvas.dataset.activePointers = '0';
+      }
+
+      if (commitPan && hadInertia) {
+        const safePan = sanitizePan(panRef.current);
+        panRef.current = safePan;
+        onPanChangeRef.current({
+          x: Math.round(safePan.x),
+          y: Math.round(safePan.y),
+        });
+      }
+    },
+    [resetDrag]
+  );
+
+  // Automatically clear any active/stranded gesture when window blurs or tab/app backgrounds
+  useEffect(() => {
+    const onBlur = () => {
+      resetInteractionState(true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        resetInteractionState(true);
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [resetInteractionState]);
+
+  // Automatically clear gesture state whenever any modal or drawer opens over the map
+  useEffect(() => {
+    if (overlayActive) {
+      resetInteractionState(true);
+    }
+  }, [overlayActive, resetInteractionState]);
 
   // Hit-testing helpers (generous >=44x44px touch target radii for mobile fingers)
   const findAirportAt = (
@@ -2351,6 +2476,7 @@ export function MapCanvas({
     radius = 20,
     unlockedOnly = false
   ): string | null => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
     const t = transformRef.current;
     const g = globeTransformRef.current;
     const curView = viewModeRef.current;
@@ -2375,6 +2501,7 @@ export function MapCanvas({
       } else {
         [ax, ay] = project(spec.lon, spec.lat, t);
       }
+      if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
       const d = Math.hypot(px - ax, py - ay);
       if (d < bestDist) {
         bestDist = d;
@@ -2389,6 +2516,7 @@ export function MapCanvas({
     py: number,
     isTouch = false
   ): EdgeMarkerHitBox | null => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
     const padX = isTouch ? 12 : 4;
     const padY = isTouch ? 12 : 4;
     for (const hit of edgeHitsRef.current) {
@@ -2405,6 +2533,7 @@ export function MapCanvas({
   };
 
   const findPlaneAt = (px: number, py: number, radius = 14): PlaneHitBox | null => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
     for (const hit of planeHitsRef.current) {
       if (Math.hypot(px - hit.x, py - hit.y) <= radius) {
         return hit;
@@ -2414,6 +2543,7 @@ export function MapCanvas({
   };
 
   const findRouteAt = (px: number, py: number, radius = 11): string | null => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
     const t = transformRef.current;
     const g = globeTransformRef.current;
     const curView = viewModeRef.current;
@@ -2452,36 +2582,80 @@ export function MapCanvas({
 
   const getPointerXY = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    return {
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0,
+    };
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!stateRef.current.started) return;
-    // Interrupt any active inertial pan or globe spin cleanly on new touch/click
+
+    const now = performance.now();
+    const canvas = e.currentTarget;
+
+    // Self-heal stale pointer entries (>10s old) or any stranded pointers when a fresh primary touch begins
+    for (const [pid, entry] of activePointersRef.current.entries()) {
+      if (now - entry.ts > STALE_POINTER_MS) {
+        safeReleaseCapture(canvas, pid);
+        activePointersRef.current.delete(pid);
+      }
+    }
+    if (e.isPrimary && activePointersRef.current.size > 0) {
+      for (const pid of activePointersRef.current.keys()) {
+        if (pid !== e.pointerId) {
+          safeReleaseCapture(canvas, pid);
+        }
+      }
+      activePointersRef.current.clear();
+      pinchStartRef.current = null;
+      resetDrag();
+    }
+
+    // Halt active inertial pan/globe spin immediately and sync transform before hit-testing
     if (inertiaRef.current.active) {
-      inertiaRef.current.active = false;
+      inertiaRef.current = { vx: 0, vy: 0, active: false };
+      const safePan = sanitizePan(panRef.current);
+      panRef.current = safePan;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && viewModeRef.current !== 'globe') {
+        transformRef.current = createMapTransform(
+          rect.width,
+          rect.height,
+          zoomRef.current,
+          safePan.x,
+          safePan.y,
+          viewModeRef.current
+        );
+      }
       onPanChange({
-        x: Math.round(panRef.current.x),
-        y: Math.round(panRef.current.y),
+        x: Math.round(safePan.x),
+        y: Math.round(safePan.y),
       });
     }
-    globeSpinInertiaRef.current.active = false;
+    if (globeSpinInertiaRef.current.active) {
+      globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
+    }
 
     const { x, y } = getPointerXY(e);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    activePointersRef.current.set(e.pointerId, { x, y });
+    safeSetCapture(canvas, e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x, y, ts: now });
+    canvas.dataset.activePointers = String(activePointersRef.current.size);
 
     // If a second finger touches down, transition cleanly into two-finger pinch/pan
     if (activePointersRef.current.size === 2) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const safePan = sanitizePan(panRef.current);
       pinchStartRef.current = {
-        dist: Math.max(10, dist),
+        dist: Math.max(MIN_PINCH_DIST_PX, Number.isFinite(dist) ? dist : 10),
         midX: (pts[0].x + pts[1].x) / 2,
         midY: (pts[0].y + pts[1].y) / 2,
-        zoom: zoomRef.current,
-        panX: panRef.current.x,
-        panY: panRef.current.y,
+        zoom: sanitizeZoom(zoomRef.current),
+        panX: safePan.x,
+        panY: safePan.y,
       };
       resetDrag();
       return;
@@ -2491,10 +2665,17 @@ export function MapCanvas({
 
     const isTouch = e.pointerType === 'touch';
 
+    const releaseEarlyTapPointer = () => {
+      activePointersRef.current.delete(e.pointerId);
+      safeReleaseCapture(canvas, e.pointerId);
+      canvas.dataset.activePointers = String(activePointersRef.current.size);
+    };
+
     if (viewModeRef.current !== 'globe') {
       // Tapping an APAC/Global edge-of-map directional marker switches to that view and inspects the route
       const edgeHit = findEdgeMarkerAt(x, y, isTouch);
       if (edgeHit) {
+        releaseEarlyTapPointer();
         const targetView: MapViewMode = GLOBAL_GATEWAY_CODES.has(edgeHit.gatewayCode)
           ? 'global'
           : 'apac';
@@ -2511,6 +2692,7 @@ export function MapCanvas({
           (apSpec?.isApacGateway && !stateRef.current.apacUnlocked) ||
           (apSpec?.isGlobalGateway && !stateRef.current.globalUnlocked)
         ) {
+          releaseEarlyTapPointer();
           onSelect({ type: 'airport', code: airportCode });
           return;
         }
@@ -2524,7 +2706,7 @@ export function MapCanvas({
           moved: false,
           snapTargetCode: null,
           snapAtMs: 0,
-          panStart: { ...panRef.current },
+          panStart: { ...sanitizePan(panRef.current) },
           globeStart: { ...globeRotationRef.current },
         };
         return;
@@ -2533,18 +2715,19 @@ export function MapCanvas({
       // Check plane or route before falling back to map pan
       const plane = findPlaneAt(x, y, isTouch ? 24 : 15);
       if (plane) {
+        releaseEarlyTapPointer();
         onSelect({ type: 'route', id: plane.routeId });
         return;
       }
 
       const routeId = findRouteAt(x, y, isTouch ? 20 : 12);
       if (routeId) {
+        releaseEarlyTapPointer();
         onSelect({ type: 'route', id: routeId });
         return;
       }
     }
 
-    const now = performance.now();
     panVelocityRef.current = {
       vx: 0,
       vy: 0,
@@ -2569,16 +2752,17 @@ export function MapCanvas({
       moved: false,
       snapTargetCode: null,
       snapAtMs: 0,
-      panStart: { ...panRef.current },
+      panStart: { ...sanitizePan(panRef.current) },
       globeStart: { ...globeRotationRef.current },
     };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const { x, y } = getPointerXY(e);
+    const now = performance.now();
 
     if (activePointersRef.current.has(e.pointerId)) {
-      activePointersRef.current.set(e.pointerId, { x, y });
+      activePointersRef.current.set(e.pointerId, { x, y, ts: now });
     }
 
     // Handle active two-finger pinch-zoom (+ pan in flat views)
@@ -2588,17 +2772,22 @@ export function MapCanvas({
       const midX = (pts[0].x + pts[1].x) / 2;
       const midY = (pts[0].y + pts[1].y) / 2;
       const ps = pinchStartRef.current;
+      const denom = Math.max(MIN_PINCH_DIST_PX, Number.isFinite(ps.dist) ? ps.dist : 10);
 
-      const nextZoom = Math.max(
-        0.85,
-        Math.min(2.6, Number((ps.zoom * (dist / ps.dist)).toFixed(2)))
-      );
-      onZoomChange(nextZoom);
-      if (viewModeRef.current !== 'globe') {
-        onPanChange({
-          x: Math.max(-520, Math.min(520, ps.panX + (midX - ps.midX))),
-          y: Math.max(-360, Math.min(360, ps.panY + (midY - ps.midY))),
-        });
+      if (Number.isFinite(dist) && Number.isFinite(midX) && Number.isFinite(midY)) {
+        const nextZoom = sanitizeZoom(ps.zoom * (Math.max(MIN_PINCH_DIST_PX, dist) / denom), zoomRef.current);
+        onZoomChange(nextZoom);
+        if (viewModeRef.current !== 'globe') {
+          const nextPan = sanitizePan(
+            {
+              x: ps.panX + (midX - ps.midX),
+              y: ps.panY + (midY - ps.midY),
+            },
+            panRef.current
+          );
+          panRef.current = nextPan;
+          onPanChange(nextPan);
+        }
       }
       return;
     }
@@ -2616,7 +2805,7 @@ export function MapCanvas({
       const target = findAirportAt(x, y, isTouch ? 44 : 30, true);
       const nextSnap = target && target !== drag.originCode ? target : null;
       if (nextSnap && nextSnap !== drag.snapTargetCode && drag.moved) {
-        drag.snapAtMs = performance.now();
+        drag.snapAtMs = now;
         triggerMagneticSnapHaptic();
         playMagneticSnapTick();
       }
@@ -2628,20 +2817,27 @@ export function MapCanvas({
     if (drag.mode === 'pan') {
       const dx = x - drag.startX;
       const dy = y - drag.startY;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
       if (Math.hypot(dx, dy) > 5) {
         drag.moved = true;
       }
       if (drag.moved) {
-        const now = performance.now();
         if (viewModeRef.current === 'globe') {
-          const degPerPx =
-            (180 / Math.PI) / Math.max(80, globeTransformRef.current.radius);
+          const safeRadius = Math.max(
+            80,
+            Number.isFinite(globeTransformRef.current.radius)
+              ? globeTransformRef.current.radius
+              : 160
+          );
+          const degPerPx = (180 / Math.PI) / safeRadius;
           const gv = globeDragVelRef.current;
-          const dtMs = Math.max(4, now - gv.lastTs);
+          const dtMs = Math.max(1, Number.isFinite(now - gv.lastTs) ? now - gv.lastTs : 16);
           const instVLon = (-(x - gv.lastX) * degPerPx) / dtMs;
           const instVLat = ((y - gv.lastY) * degPerPx) / dtMs;
-          gv.vLon = gv.vLon * 0.45 + instVLon * 0.55;
-          gv.vLat = gv.vLat * 0.45 + instVLat * 0.55;
+          if (Number.isFinite(instVLon) && Number.isFinite(instVLat)) {
+            gv.vLon = gv.vLon * 0.45 + instVLon * 0.55;
+            gv.vLat = gv.vLat * 0.45 + instVLat * 0.55;
+          }
           gv.lastX = x;
           gv.lastY = y;
           gv.lastTs = now;
@@ -2653,20 +2849,25 @@ export function MapCanvas({
           e.currentTarget.style.cursor = 'grabbing';
         } else {
           const pv = panVelocityRef.current;
-          const dtMs = Math.max(4, now - pv.lastTs);
+          const dtMs = Math.max(1, Number.isFinite(now - pv.lastTs) ? now - pv.lastTs : 16);
           const instVx = (x - pv.lastX) / dtMs;
           const instVy = (y - pv.lastY) / dtMs;
-          // Exponentially smoothed velocity for silk-smooth flick inertia
-          pv.vx = pv.vx * 0.45 + instVx * 0.55;
-          pv.vy = pv.vy * 0.45 + instVy * 0.55;
+          if (Number.isFinite(instVx) && Number.isFinite(instVy)) {
+            // Exponentially smoothed velocity for silk-smooth flick inertia
+            pv.vx = pv.vx * 0.45 + instVx * 0.55;
+            pv.vy = pv.vy * 0.45 + instVy * 0.55;
+          }
           pv.lastX = x;
           pv.lastY = y;
           pv.lastTs = now;
 
-          const nextPan = {
-            x: Math.max(-520, Math.min(520, drag.panStart.x + dx)),
-            y: Math.max(-360, Math.min(360, drag.panStart.y + dy)),
-          };
+          const nextPan = sanitizePan(
+            {
+              x: drag.panStart.x + dx,
+              y: drag.panStart.y + dy,
+            },
+            panRef.current
+          );
           panRef.current = nextPan;
           onPanChange(nextPan);
           e.currentTarget.style.cursor = 'grabbing';
@@ -2699,16 +2900,16 @@ export function MapCanvas({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = e.currentTarget;
     const wasPinching = pinchStartRef.current !== null;
     activePointersRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
       pinchStartRef.current = null;
     }
+    safeReleaseCapture(canvas, e.pointerId);
+    canvas.dataset.activePointers = String(activePointersRef.current.size);
 
     const drag = dragRef.current;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
 
     if (!wasPinching) {
       if (drag.mode === 'route' && drag.originCode) {
@@ -2742,7 +2943,7 @@ export function MapCanvas({
             const gv = globeDragVelRef.current;
             const ageMs = performance.now() - gv.lastTs;
             const speed = Math.hypot(gv.vLon, gv.vLat);
-            if (ageMs < 95 && speed > 0.015) {
+            if (Number.isFinite(speed) && ageMs < 95 && speed > 0.015) {
               const maxDegPerMs = 0.24;
               const scale = speed > maxDegPerMs ? maxDegPerMs / speed : 1;
               globeSpinInertiaRef.current = {
@@ -2755,7 +2956,7 @@ export function MapCanvas({
             const pv = panVelocityRef.current;
             const ageMs = performance.now() - pv.lastTs;
             const speed = Math.hypot(pv.vx, pv.vy);
-            if (ageMs < 95 && speed > 0.12) {
+            if (Number.isFinite(speed) && ageMs < 95 && speed > 0.12) {
               const maxSpeed = 2.1;
               const scale = speed > maxSpeed ? maxSpeed / speed : 1;
               inertiaRef.current = {
@@ -2772,25 +2973,30 @@ export function MapCanvas({
     resetDrag();
   };
 
-  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    activePointersRef.current.delete(e.pointerId);
-    if (activePointersRef.current.size < 2) {
-      pinchStartRef.current = null;
+  const handlePointerCancel = () => {
+    resetInteractionState(true);
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // If WebKit drops pointer capture mid-gesture (e.g. system swipe / notification / overlay),
+    // clean up completely when no other active pointers remain, or remove the lost pointer.
+    if (activePointersRef.current.has(e.pointerId)) {
+      if (activePointersRef.current.size <= 1) {
+        resetInteractionState(true);
+      } else {
+        activePointersRef.current.delete(e.pointerId);
+        pinchStartRef.current = null;
+        e.currentTarget.dataset.activePointers = String(activePointersRef.current.size);
+      }
     }
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    inertiaRef.current.active = false;
-    globeSpinInertiaRef.current.active = false;
-    resetDrag();
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     if (!stateRef.current.started) return;
-    inertiaRef.current.active = false;
-    globeSpinInertiaRef.current.active = false;
+    inertiaRef.current = { vx: 0, vy: 0, active: false };
+    globeSpinInertiaRef.current = { vLon: 0, vLat: 0, active: false };
     const delta = e.deltaY > 0 ? -0.14 : 0.14;
-    const next = Math.max(0.85, Math.min(2.6, Number((zoomRef.current + delta).toFixed(2))));
+    const next = sanitizeZoom(zoomRef.current + delta, zoomRef.current);
     onZoomChange(next);
   };
 
@@ -2805,6 +3011,7 @@ export function MapCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onWheel={handleWheel}
         aria-label="Great Circle interactive aviation route map"
       />

@@ -58,6 +58,13 @@ export function createMapTransform(
   panY = 0,
   viewMode: MapViewMode = 'anz'
 ): MapTransform {
+  const safeW = Number.isFinite(width) && width > 0 ? width : 390;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 844;
+  const safeZoom =
+    Number.isFinite(zoom) && zoom > 0 ? Math.max(0.5, Math.min(4, zoom)) : 1;
+  const safePanX = Number.isFinite(panX) ? panX : 0;
+  const safePanY = Number.isFinite(panY) ? panY : 0;
+
   const bounds =
     viewMode === 'global'
       ? GLOBAL_BOUNDS
@@ -71,24 +78,24 @@ export function createMapTransform(
       ? APAC_COS_REF_LAT
       : ANZ_COS_REF_LAT;
 
-  const isPhoneLandscape = height <= 500 && width > height;
+  const isPhoneLandscape = safeH <= 500 && safeW > safeH;
   const padX = isPhoneLandscape
-    ? Math.max(26, width * (viewMode === 'global' ? 0.03 : 0.045))
+    ? Math.max(26, safeW * (viewMode === 'global' ? 0.03 : 0.045))
     : Math.max(
         14,
-        width * (viewMode === 'global' ? 0.02 : viewMode === 'apac' ? 0.035 : 0.045)
+        safeW * (viewMode === 'global' ? 0.02 : viewMode === 'apac' ? 0.035 : 0.045)
       );
-  const padTop = isPhoneLandscape ? 54 : width <= 768 ? 96 : 76; // clear single-row landscape/desktop or two-row portrait header
-  const padBottom = isPhoneLandscape ? 58 : Math.max(44, height * 0.06);
+  const padTop = isPhoneLandscape ? 54 : safeW <= 768 ? 96 : 76; // clear single-row landscape/desktop or two-row portrait header
+  const padBottom = isPhoneLandscape ? 58 : Math.max(44, safeH * 0.06);
 
-  const availW = Math.max(200, width - padX * 2);
-  const availH = Math.max(160, height - padTop - padBottom);
+  const availW = Math.max(200, safeW - padX * 2);
+  const availH = Math.max(160, safeH - padTop - padBottom);
 
-  const spanX = (bounds.maxLon - bounds.minLon) * cosRefLat;
-  const spanY = bounds.maxLat - bounds.minLat;
+  const spanX = Math.max(1, (bounds.maxLon - bounds.minLon) * cosRefLat);
+  const spanY = Math.max(1, bounds.maxLat - bounds.minLat);
 
   const baseScale = Math.min(availW / spanX, availH / spanY);
-  const scale = baseScale * zoom;
+  const scale = baseScale * safeZoom;
 
   const mapW = spanX * baseScale;
   const mapH = spanY * baseScale;
@@ -96,15 +103,15 @@ export function createMapTransform(
   const baseOffsetX = padX + (availW - mapW) / 2;
   const baseOffsetY = padTop + (availH - mapH) / 2;
 
-  const centerX = width / 2;
+  const centerX = safeW / 2;
   const centerY = padTop + availH / 2;
 
-  const offsetX = centerX + (baseOffsetX - centerX) * zoom + panX;
-  const offsetY = centerY + (baseOffsetY - centerY) * zoom + panY;
+  const offsetX = centerX + (baseOffsetX - centerX) * safeZoom + safePanX;
+  const offsetY = centerY + (baseOffsetY - centerY) * safeZoom + safePanY;
 
   return {
-    width,
-    height,
+    width: safeW,
+    height: safeH,
     scale,
     offsetX,
     offsetY,
@@ -112,9 +119,9 @@ export function createMapTransform(
     maxLat: bounds.maxLat,
     cosRefLat,
     viewMode,
-    zoom,
-    panX,
-    panY,
+    zoom: safeZoom,
+    panX: safePanX,
+    panY: safePanY,
   };
 }
 
@@ -539,12 +546,14 @@ export interface GlobePoint {
 }
 
 export function normalizeLon(lon: number): number {
+  if (!Number.isFinite(lon)) return 0;
   let l = ((lon + 180) % 360 + 360) % 360 - 180;
   if (l === -180) l = 180;
   return l;
 }
 
 export function clampGlobeLat(lat: number): number {
+  if (!Number.isFinite(lat)) return 0;
   return Math.max(-68, Math.min(68, lat));
 }
 
@@ -555,25 +564,30 @@ export function createGlobeTransform(
   centerLat = -22,
   zoom = 1
 ): GlobeTransform {
-  const isPhoneLandscape = height <= 500 && width > height;
-  const padTop = isPhoneLandscape ? 54 : width <= 768 ? 96 : 70;
-  const padBottom = isPhoneLandscape ? 56 : width <= 768 ? 86 : 68;
+  const safeW = Number.isFinite(width) && width > 0 ? width : 390;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 844;
+  const safeZoom =
+    Number.isFinite(zoom) && zoom > 0 ? Math.max(0.75, Math.min(2.6, zoom)) : 1;
+
+  const isPhoneLandscape = safeH <= 500 && safeW > safeH;
+  const padTop = isPhoneLandscape ? 54 : safeW <= 768 ? 96 : 70;
+  const padBottom = isPhoneLandscape ? 56 : safeW <= 768 ? 86 : 68;
   const padX = isPhoneLandscape ? 26 : 18;
 
-  const availW = Math.max(160, width - padX * 2);
-  const availH = Math.max(160, height - padTop - padBottom);
+  const availW = Math.max(160, safeW - padX * 2);
+  const availH = Math.max(160, safeH - padTop - padBottom);
   const baseRadius = Math.min(availW, availH) * 0.455;
-  const radius = baseRadius * Math.max(0.75, Math.min(2.6, zoom));
+  const radius = baseRadius * safeZoom;
 
   return {
-    width,
-    height,
-    cx: width / 2,
+    width: safeW,
+    height: safeH,
+    cx: safeW / 2,
     cy: padTop + availH / 2,
     radius,
     centerLon: normalizeLon(centerLon),
     centerLat: clampGlobeLat(centerLat),
-    zoom,
+    zoom: safeZoom,
   };
 }
 

@@ -1204,6 +1204,16 @@ export default function App() {
         viewMode={viewMode}
         zoom={zoom}
         pan={pan}
+        overlayActive={
+          !state.started ||
+          fleetDrawerOpen ||
+          logbookOpen ||
+          manualOpen ||
+          posterOpen ||
+          state.activeEvent !== null ||
+          state.activeGlobalEvent !== null ||
+          state.gameOver !== null
+        }
         differentiateWithoutColour={accessibility.differentiateWithoutColour}
         reduceMotion={accessibility.reduceMotion}
         onPanChange={setPan}
