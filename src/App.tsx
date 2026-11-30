@@ -30,6 +30,13 @@ import {
 } from './sim/persistence';
 import type { LoadedActiveRun } from './sim/persistence';
 import {
+  initNativeBridge,
+  triggerAchievementHaptic,
+  triggerCriticalOverflowHaptic,
+  triggerDispenserPullHaptic,
+  triggerRouteOpenedHaptic,
+} from './sim/native';
+import {
   acquireAircraftAction,
   assignAircraftToRouteAction,
   buyGateSlotsAction,
@@ -165,6 +172,7 @@ export default function App() {
       saveLogbook(nextLogbook);
       setLogbook(nextLogbook);
       playAchievementChime();
+      triggerAchievementHaptic();
       const totalTokens = newlyUnlocked.reduce(
         (sum, item) => sum + item.rewardTokens,
         0
@@ -177,6 +185,11 @@ export default function App() {
         extraCount: newlyUnlocked.length - 1,
       });
     }
+  }, []);
+
+  // Configure native iOS StatusBar once on mount (safe no-op on web)
+  useEffect(() => {
+    void initNativeBridge();
   }, []);
 
   // Flush active run on background / pagehide so iOS Safari & WKWebView never lose progress
@@ -240,7 +253,7 @@ export default function App() {
     }
   }, [state.activeEvent]);
 
-  // Rush mode: subtle throttled warning chime when any airport enters critical overflow (>75%)
+  // Rush mode: subtle throttled warning chime + haptic when any airport enters critical overflow (>75%)
   useEffect(() => {
     if (!state.started || state.gameMode !== 'rush' || state.gameOver !== null) {
       return;
@@ -250,6 +263,7 @@ export default function App() {
     );
     if (hasCritical) {
       playOverflowWarningChime();
+      triggerCriticalOverflowHaptic();
     }
   }, [state.started, state.gameMode, state.gameOver, state.airports]);
 
@@ -368,6 +382,7 @@ export default function App() {
   const handlePullCapsule = useCallback((): GachaPullResult | null => {
     const { nextLogbook, result } = pullGachaCapsule(logbookRef.current);
     if (!result) return null;
+    triggerDispenserPullHaptic();
     logbookRef.current = nextLogbook;
     saveLogbook(nextLogbook);
     setLogbook(nextLogbook);
@@ -691,6 +706,7 @@ export default function App() {
       }
       if (res.created) {
         playCabinChime();
+        triggerRouteOpenedHaptic();
         setTutorial((t) =>
           t.step1OpenedRoute ? t : { ...t, step1OpenedRoute: true }
         );
@@ -893,6 +909,7 @@ export default function App() {
       persistRunNow(res.state);
       if (res.tagServiceId) {
         playCabinChime();
+        triggerRouteOpenedHaptic();
         syncAchievementsForState(res.state);
       }
     },
