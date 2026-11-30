@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { EventModal } from './components/EventModal';
 import { FleetDrawer } from './components/FleetDrawer';
 import type { FleetDrawerTab } from './components/FleetDrawer';
 import { GameOverModal } from './components/GameOverModal';
@@ -48,9 +49,11 @@ import {
   disposeAircraftAction,
   openRouteAction,
   removeTagServiceAction,
+  resolveGlobalEventAction,
   resolveOpsEventAction,
   setAircraftRouteFrequencyAction,
   setMaintenancePolicyAction,
+  setNorthernAirspacePolicyAction,
   setRouteServiceTierAction,
   signCodeshareAction,
   startGameWithHub,
@@ -73,6 +76,7 @@ import type {
   GameState,
   MaintenancePolicy,
   MapViewMode,
+  NorthernAirspacePolicy,
   OpsResolutionChoice,
   RushBestRecord,
   Selection,
@@ -144,6 +148,7 @@ export default function App() {
   const dayAccumRef = useRef(0);
   const prevMonthRef = useRef(state.month);
   const prevEventIdRef = useRef<number | null>(null);
+  const prevGlobalEventIdRef = useRef<number | null>(null);
   const recordedGameOverRef = useRef(false);
   const achToastSeqRef = useRef(0);
   const lastAutoSaveTsRef = useRef(0);
@@ -253,6 +258,16 @@ export default function App() {
     }
   }, [state.activeEvent]);
 
+  useEffect(() => {
+    const id = state.activeGlobalEvent?.id ?? null;
+    if (id !== null && id !== prevGlobalEventIdRef.current) {
+      prevGlobalEventIdRef.current = id;
+      playRadarPing();
+    } else if (id === null) {
+      prevGlobalEventIdRef.current = null;
+    }
+  }, [state.activeGlobalEvent]);
+
   // Rush mode: subtle throttled warning chime + haptic when any airport enters critical overflow (>75%)
   useEffect(() => {
     if (!state.started || state.gameMode !== 'rush' || state.gameOver !== null) {
@@ -285,12 +300,13 @@ export default function App() {
     }
   }, [state.gameOver, state.gameMode]);
 
-  // Smooth continuous simulation clock (auto-pauses during live Operations Dispatch alerts or Game Over)
+  // Smooth continuous simulation clock (auto-pauses during live Operations Dispatch / NOTAM alerts or Game Over)
   useEffect(() => {
     if (
       !state.started ||
       state.speed === 0 ||
       state.activeEvent !== null ||
+      state.activeGlobalEvent !== null ||
       state.gameOver !== null
     ) {
       return;
@@ -309,7 +325,7 @@ export default function App() {
         dayAccumRef.current -= steps;
         let next = stateRef.current;
         for (let i = 0; i < steps; i++) {
-          if (next.activeEvent || next.gameOver) break;
+          if (next.activeEvent || next.activeGlobalEvent || next.gameOver) break;
           next = stepOneDay(next);
         }
         stateRef.current = next;
@@ -334,6 +350,7 @@ export default function App() {
     state.started,
     state.speed,
     state.activeEvent,
+    state.activeGlobalEvent,
     state.gameOver,
     syncAchievementsForState,
   ]);
@@ -341,7 +358,9 @@ export default function App() {
   const handleSetSpeed = useCallback((speed: SimSpeed) => {
     if (speed > 0) lastSpeedRef.current = speed;
     setState((prev) =>
-      prev.activeEvent || prev.gameOver ? prev : { ...prev, speed }
+      prev.activeEvent || prev.activeGlobalEvent || prev.gameOver
+        ? prev
+        : { ...prev, speed }
     );
   }, []);
 
@@ -458,7 +477,7 @@ export default function App() {
         setFocusedAircraftId(null);
         return;
       }
-      if (state.activeEvent || state.gameOver) return;
+      if (state.activeEvent || state.activeGlobalEvent || state.gameOver) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -482,6 +501,7 @@ export default function App() {
   }, [
     state.started,
     state.activeEvent,
+    state.activeGlobalEvent,
     state.gameOver,
     logbookOpen,
     manualOpen,
@@ -958,6 +978,31 @@ export default function App() {
     setFleetDrawerOpen(true);
   }, []);
 
+  const handleSetNorthernAirspacePolicy = useCallback(
+    (policy: NorthernAirspacePolicy) => {
+      if (!stateRef.current.started) return;
+      const next = setNorthernAirspacePolicyAction(stateRef.current, policy);
+      stateRef.current = next;
+      setState(next);
+      persistRunNow(next);
+      syncAchievementsForState(next);
+    },
+    [persistRunNow, syncAchievementsForState]
+  );
+
+  const handleResolveGlobalEvent = useCallback(
+    (choiceId: string) => {
+      if (!stateRef.current.started || !stateRef.current.activeGlobalEvent) return;
+      const next = resolveGlobalEventAction(stateRef.current, choiceId);
+      stateRef.current = next;
+      setState(next);
+      persistRunNow(next);
+      syncAchievementsForState(next);
+      playCabinChime();
+    },
+    [persistRunNow, syncAchievementsForState]
+  );
+
   const handleResolveOpsEvent = useCallback(
     (choice: OpsResolutionChoice) => {
       if (!stateRef.current.started || !stateRef.current.activeEvent) return;
@@ -998,7 +1043,7 @@ export default function App() {
         onSetSpeed={handleSetSpeed}
       />
 
-      {state.started && !state.activeEvent && !state.gameOver ? (
+      {state.started && !state.activeEvent && !state.activeGlobalEvent && !state.gameOver ? (
         <TutorialRibbon
           progress={tutorial}
           onDismiss={() => setTutorial((prev) => ({ ...prev, dismissed: true }))}
@@ -1076,6 +1121,7 @@ export default function App() {
 
       {state.started &&
       !state.activeEvent &&
+      !state.activeGlobalEvent &&
       !state.gameOver &&
       latestNotice &&
       latestNotice.id > dismissedNoticeId ? (
@@ -1125,6 +1171,7 @@ export default function App() {
           onDisposeAircraft={handleDisposeAircraft}
           onSignCodeshare={handleSignCodeshare}
           onCancelCodeshare={handleCancelCodeshare}
+          onSetNorthernAirspacePolicy={handleSetNorthernAirspacePolicy}
           onOpenLogbookCollection={() => handleOpenLogbook('collection')}
         />
       ) : null}
@@ -1144,6 +1191,7 @@ export default function App() {
           onCreateTagService={handleCreateTagService}
           onRemoveTagService={handleRemoveTagService}
           onSignCodeshare={handleSignCodeshare}
+          onSetNorthernAirspacePolicy={handleSetNorthernAirspacePolicy}
           onBuyGateSlots={handleBuyGateSlots}
           onUpgradeHub={handleUpgradeHub}
           onUnlockApac={handleUnlockApac}
@@ -1184,6 +1232,16 @@ export default function App() {
         <OpsDispatchModal
           event={state.activeEvent}
           onResolve={handleResolveOpsEvent}
+        />
+      ) : null}
+
+      {state.started &&
+      state.activeGlobalEvent &&
+      !state.activeEvent &&
+      !state.gameOver ? (
+        <EventModal
+          event={state.activeGlobalEvent}
+          onResolve={handleResolveGlobalEvent}
         />
       ) : null}
 
@@ -1280,6 +1338,23 @@ export default function App() {
                 >
                   APAC
                   {state.apacEligible && !state.apacUnlocked ? (
+                    <span className="view-ready-dot" aria-hidden="true" />
+                  ) : null}
+                </button>
+                <button
+                  id="view-global-btn"
+                  type="button"
+                  aria-pressed={viewMode === 'global'}
+                  className={`view-toggle-btn mono ${viewMode === 'global' ? 'active' : ''}`}
+                  onClick={() => handleSwitchViewMode('global')}
+                  title={
+                    state.globalUnlocked
+                      ? 'Global intercontinental map view (Middle East, Europe, North America)'
+                      : 'Preview Global intercontinental gateways (unlock with long-haul widebody)'
+                  }
+                >
+                  GLOBAL
+                  {state.globalEligible && !state.globalUnlocked ? (
                     <span className="view-ready-dot" aria-hidden="true" />
                   ) : null}
                 </button>

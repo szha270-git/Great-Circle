@@ -1,5 +1,22 @@
-export type CountryCode = 'AU' | 'NZ' | 'FJ' | 'ID' | 'SG' | 'TW' | 'HK' | 'JP';
-export type MapViewMode = 'anz' | 'apac';
+export type CountryCode =
+  | 'AU'
+  | 'NZ'
+  | 'FJ'
+  | 'ID'
+  | 'SG'
+  | 'TW'
+  | 'HK'
+  | 'JP'
+  | 'AE'
+  | 'QA'
+  | 'GB'
+  | 'FR'
+  | 'DE'
+  | 'US'
+  | 'CA';
+export type MapViewMode = 'anz' | 'apac' | 'global';
+export type GlobalGatewayRegion = 'middle-east' | 'europe' | 'north-america';
+export type NorthernAirspacePolicy = 'avoid' | 'permit';
 export type SeasonProfile = 'standard' | 'ski-winter' | 'tropical-winter';
 export type AircraftCategory =
   | 'turboprop'
@@ -86,6 +103,8 @@ export interface AirportSpec {
   leisureIndex: number;
   starterHub: boolean;
   isApacGateway?: boolean;
+  isGlobalGateway?: boolean;
+  globalRegion?: GlobalGatewayRegion;
   cargoIndex?: number;
   seasonProfile: SeasonProfile;
   labelOffset: [number, number];
@@ -182,6 +201,8 @@ export interface RivalAirline {
   code: string;
   color: string;
   reputation: number;
+  canOverflyNorthernAirspace?: boolean;
+  isGlobalRival?: boolean;
   routes: RivalRoute[];
 }
 
@@ -199,6 +220,12 @@ export interface Route {
   from: string;
   to: string;
   distanceKm: number;
+  effectiveDistanceKm?: number;
+  crossesNorthernAirspace?: boolean;
+  detourPct?: number;
+  warRiskSurcharge?: number;
+  notamDetourPct?: number;
+  pausedByNotam?: boolean;
   serviceTier: ServiceTier;
   aircraftIds: string[];
   // Live computed metrics (updated on route/day recalculation)
@@ -274,6 +301,7 @@ export interface CodesharePartnerSpec {
   minReputation: number;
   suspendReputation: number;
   accentColor: string;
+  blockedByNorthernOverflight?: boolean;
 }
 
 export interface CodeshareAgreement {
@@ -281,6 +309,46 @@ export interface CodeshareAgreement {
   status: CodeshareStatus;
   signedDay: number;
   lowRepDays: number;
+  suspendedReason?: 'reputation' | 'airspace';
+}
+
+export type GlobalEventKind =
+  | 'me-notam'
+  | 'gulf-shamal'
+  | 'fuel-shock'
+  | 'gulf-fare-war';
+
+export interface GlobalEventChoice {
+  id: string;
+  label: string;
+  tag: string;
+  cashDelta: number;
+  repDelta: number;
+  effectSummary: string;
+  recommended?: boolean;
+}
+
+export interface ActiveGlobalEvent {
+  id: number;
+  kind: GlobalEventKind;
+  notamCode: string;
+  regionLabel: string;
+  title: string;
+  summary: string;
+  durationDays: number;
+  affectedLabel: string;
+  choices: GlobalEventChoice[];
+}
+
+export interface ActiveGlobalModifiers {
+  meNotamDays: number;
+  meNotamMode: 'detour' | 'pause' | null;
+  shamalDays: number;
+  shamalMode: 'delay' | 'recover' | null;
+  fuelShockDays: number;
+  fuelShockTier: FuelPriceTier | null;
+  fareWarDays: number;
+  fareWarMode: 'match' | 'premium' | null;
 }
 
 export interface ActiveOpsEvent {
@@ -340,6 +408,9 @@ export interface GameState {
   airlineName: string;
   apacUnlocked: boolean;
   apacEligible: boolean;
+  globalUnlocked: boolean;
+  globalEligible: boolean;
+  northernAirspacePolicy: NorthernAirspacePolicy;
   year: number;
   month: number; // 1..12
   day: number; // 1..30
@@ -363,6 +434,8 @@ export interface GameState {
   cumulativeCargoRevenue: number;
   weatherEventsResolvedHighRep: number;
   winterHighLoadDays: number;
+  airspaceDetourProfitableDays: number;
+  globalEventsResolvedCount: number;
   maxActiveRoutes: number;
   peakFleetSize: number;
   maintenancePolicy: MaintenancePolicy;
@@ -379,8 +452,11 @@ export interface GameState {
   nextEventSeq: number;
   daysSinceLastEvent: number;
   daysSinceLastMinorEvent: number;
+  daysSinceLastGlobalEvent: number;
   lastMajorEventRealMs: number;
   activeEvent: ActiveOpsEvent | null;
+  activeGlobalEvent: ActiveGlobalEvent | null;
+  globalModifiers: ActiveGlobalModifiers;
   gameOver: GameOverInfo | null;
   eventsResolvedCount: number;
   notices: ToastNotice[];

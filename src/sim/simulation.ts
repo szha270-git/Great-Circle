@@ -7,7 +7,9 @@ import {
   CODESHARE_PARTNER_BY_HUB,
   FUEL_PRICE_CONFIG,
   GAME_MODE_CONFIG,
+  GLOBAL_GATEWAY_CODES,
   HAZARDS_CATALOG,
+  LONG_HAUL_WIDEBODY_CODES,
   MAINTENANCE_POLICY_CONFIG,
   MONTH_NAMES,
   SERVICE_TIER_CONFIG,
@@ -18,8 +20,10 @@ import {
   getBitreBaseline,
   isRegionalStarterHub,
 } from './catalog';
-import { greatCircleDistanceKm } from './geo';
+import { getNorthernDetourMetrics, greatCircleDistanceKm } from './geo';
 import type {
+  ActiveGlobalEvent,
+  ActiveGlobalModifiers,
   ActiveOpsEvent,
   AircraftCategory,
   AircraftSpec,
@@ -31,8 +35,10 @@ import type {
   GameMode,
   GameOverInfo,
   GameState,
+  GlobalEventKind,
   HazardSpec,
   MaintenancePolicy,
+  NorthernAirspacePolicy,
   OpsResolutionChoice,
   OwnedAircraft,
   RivalAirline,
@@ -54,8 +60,101 @@ export const HUB_UPGRADE_COST = 6_500_000;
 export const HUB_EXTRA_SLOTS = 6;
 export const GATE_SLOT_BUNDLE_SIZE = 2;
 export const MAX_ROUTE_UPLIFT_MULT = 1.45; // +45% soft ceiling on stacked seasonal + hub feed + codeshare bonuses
+export const NORTHERN_WAR_RISK_DAILY_PER_ROUTE = 18_000;
+export const NORTHERN_PERMIT_DAILY_REP_DRAG = 0.3;
+
+export const GULF_AIRPORT_CODES = new Set(['DXB', 'DOH']);
+export const EUROPE_AIRPORT_CODES = new Set(['LHR', 'CDG', 'FRA']);
+export const NORTH_AMERICA_AIRPORT_CODES = new Set(['LAX', 'SFO', 'YVR', 'JFK']);
 
 const HOURS_EPS = 1e-4;
+
+export function createEmptyGlobalModifiers(): ActiveGlobalModifiers {
+  return {
+    meNotamDays: 0,
+    meNotamMode: null,
+    shamalDays: 0,
+    shamalMode: null,
+    fuelShockDays: 0,
+    fuelShockTier: null,
+    fareWarDays: 0,
+    fareWarMode: null,
+  };
+}
+
+export function isGulfOrEuropeCorridor(a: AirportSpec, b: AirportSpec): boolean {
+  if (GULF_AIRPORT_CODES.has(a.code) || GULF_AIRPORT_CODES.has(b.code)) {
+    return true;
+  }
+  const aEu = EUROPE_AIRPORT_CODES.has(a.code);
+  const bEu = EUROPE_AIRPORT_CODES.has(b.code);
+  if (aEu === bEu) return false;
+  const other = aEu ? b : a;
+  return !NORTH_AMERICA_AIRPORT_CODES.has(other.code);
+}
+
+export function getEffectiveRouteDistanceKm(
+  route: Pick<Route, 'distanceKm' | 'effectiveDistanceKm'>
+): number {
+  return route.effectiveDistanceKm ?? route.distanceKm;
+}
+
+export function computeRouteAirspaceDistance(
+  fromSpec: AirportSpec,
+  toSpec: AirportSpec,
+  policy: NorthernAirspacePolicy,
+  globalModifiers?: ActiveGlobalModifiers
+): {
+  distanceKm: number;
+  effectiveDistanceKm: number;
+  crossesNorthernAirspace: boolean;
+  detourPct: number;
+  notamDetourPct: number;
+  pausedByNotam: boolean;
+  warRiskSurcharge: number;
+} {
+  const north = getNorthernDetourMetrics(
+    fromSpec.lat,
+    fromSpec.lon,
+    toSpec.lat,
+    toSpec.lon
+  );
+  const detourPct =
+    north.crossesNorthernAirspace && policy === 'avoid' ? north.detourPct : 0;
+
+  const isMeAffected =
+    Boolean(globalModifiers && globalModifiers.meNotamDays > 0) &&
+    isGulfOrEuropeCorridor(fromSpec, toSpec);
+  const pausedByNotam =
+    isMeAffected && globalModifiers?.meNotamMode === 'pause';
+  const notamDetourPct =
+    isMeAffected && globalModifiers?.meNotamMode === 'detour' ? 16 : 0;
+
+  const totalPct = detourPct + notamDetourPct;
+  const effectiveDistanceKm =
+    totalPct > 0
+      ? Math.round(north.directDistanceKm * (1 + totalPct / 100))
+      : north.directDistanceKm;
+
+  const warRiskSurcharge =
+    north.crossesNorthernAirspace && policy === 'permit'
+      ? NORTHERN_WAR_RISK_DAILY_PER_ROUTE
+      : 0;
+
+  return {
+    distanceKm: north.directDistanceKm,
+    effectiveDistanceKm,
+    crossesNorthernAirspace: north.crossesNorthernAirspace,
+    detourPct,
+    notamDetourPct,
+    pausedByNotam,
+    warRiskSurcharge,
+  };
+}
+
+export function hasLongHaulWidebody(fleet: OwnedAircraft[]): boolean {
+  return fleet.some((ac) => LONG_HAUL_WIDEBODY_CODES.has(ac.specCode));
+}
 
 export function getGateSlotUpgradeCost(airport: AirportRuntime): number {
   const base = airport.isHub ? 1_100_000 : 850_000;
@@ -131,7 +230,7 @@ export function getAircraftUsedHours(
     const route = routeById.get(assignment.routeId);
     if (!route) continue;
     total +=
-      getRoundTripHours(spec, route.distanceKm, route.serviceTier) *
+      getRoundTripHours(spec, getEffectiveRouteDistanceKm(route), route.serviceTier) *
       assignment.dailyRoundTrips;
     if (route.tagServiceId && assignment.dailyRoundTrips === 1) {
       tagCounts.set(route.tagServiceId, (tagCounts.get(route.tagServiceId) ?? 0) + 1);
@@ -166,12 +265,16 @@ export function getAircraftUtilisation(
 
 export function getMaxAdditionalRoundTrips(
   ac: OwnedAircraft,
-  route: Pick<Route, 'distanceKm' | 'serviceTier'>,
+  route: Pick<Route, 'distanceKm' | 'effectiveDistanceKm' | 'serviceTier'>,
   routes: Route[]
 ): number {
   const spec = AIRCRAFT_BY_CODE[ac.specCode];
   if (!spec) return 0;
-  const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
+  const rtHours = getRoundTripHours(
+    spec,
+    getEffectiveRouteDistanceKm(route),
+    route.serviceTier
+  );
   if (rtHours <= 0) return 0;
   const { remainingHours } = getAircraftUtilisation(ac, routes);
   return Math.floor((remainingHours + HOURS_EPS) / rtHours);
@@ -628,9 +731,10 @@ export function buildAircraftDailyItinerary(
     const nextLeg = rawLegs[(i + 1) % rawLegs.length];
     const tierCfg = SERVICE_TIER_CONFIG[leg.route.serviceTier];
 
+    const legDistanceKm = getEffectiveRouteDistanceKm(leg.route);
     const flightHours = Math.max(
       0.15,
-      Math.round((leg.route.distanceKm / spec.cruiseSpeedKmh) * 100) / 100
+      Math.round((legDistanceKm / spec.cruiseSpeedKmh) * 100) / 100
     );
     const turnaroundHours = Math.max(
       0.35,
@@ -647,7 +751,7 @@ export function buildAircraftDailyItinerary(
       routeId: leg.route.id,
       from: leg.from,
       to: leg.to,
-      distanceKm: leg.route.distanceKm,
+      distanceKm: legDistanceKm,
       durationHours: flightHours,
       startHour: cursorHours,
       endHour: cursorHours + flightHours,
@@ -739,6 +843,7 @@ export function computeRenderedAircraftSnapshots(
   simClockSec: number
 ): RenderedAircraftSnapshot[] {
   const snapshots: RenderedAircraftSnapshot[] = [];
+  const operatingRoutes = state.routes.filter((r) => !r.pausedByNotam);
 
   for (const ac of state.fleet) {
     if (ac.aogDaysRemaining > 0) continue;
@@ -749,7 +854,7 @@ export function computeRenderedAircraftSnapshots(
 
     const itinerary = buildAircraftDailyItinerary(
       ac,
-      state.routes,
+      operatingRoutes,
       state.airports,
       state.tagServices
     );
@@ -972,7 +1077,10 @@ export function calculateDirectODDemand(
   const popFactor =
     Math.pow(effPopA / 1_000_000, 0.56) * Math.pow(effPopB / 1_000_000, 0.56);
 
-  const distDecay = Math.pow(Math.max(distanceKm, 250) / 750, -0.34);
+  const distDecay =
+    distanceKm > 6000
+      ? Math.pow(6000 / 750, -0.34) * Math.pow(distanceKm / 6000, -0.18)
+      : Math.pow(Math.max(distanceKm, 250) / 750, -0.34);
 
   const hasDrivingPenalty = distanceKm < 300;
   const drivingFactor = hasDrivingPenalty
@@ -986,8 +1094,15 @@ export function calculateDirectODDemand(
     0.036 * (bizSynergy + leiSynergy) +
     0.024 * Math.max(a.leisureIndex, b.leisureIndex);
 
+  const hasGlobal = Boolean(a.isGlobalGateway || b.isGlobalGateway);
   const hasApac = Boolean(a.isApacGateway || b.isApacGateway);
-  const intlFactor = hasApac ? 1.24 : a.country !== b.country ? 1.12 : 1.0;
+  const intlFactor = hasGlobal
+    ? 1.38
+    : hasApac
+    ? 1.24
+    : a.country !== b.country
+    ? 1.12
+    : 1.0;
 
   const season = getRouteSeasonProfile(a, b, month);
   const repFactor = 0.72 + 0.36 * (reputation / 100);
@@ -1110,6 +1225,8 @@ interface RivalCorridorCandidate {
   freq: number;
   strength: number;
   isApac?: boolean;
+  isGlobal?: boolean;
+  preferredRivalId?: string;
 }
 
 const RIVAL_CORRIDORS: RivalCorridorCandidate[] = [
@@ -1133,6 +1250,20 @@ const RIVAL_CORRIDORS: RivalCorridorCandidate[] = [
   { from: 'BNE', to: 'DPS', tier: 'extra-low-cost', freq: 1, strength: 0.9, isApac: true },
   { from: 'SYD', to: 'HND', tier: 'full-service', freq: 1, strength: 1.1, isApac: true },
   { from: 'AKL', to: 'SIN', tier: 'full-service', freq: 1, strength: 1.02, isApac: true },
+  // Global corridors (Eurasia Express northern overflight trunks + Mirage Air Gulf super-connector)
+  { from: 'CDG', to: 'HND', tier: 'full-service', freq: 1, strength: 1.12, isGlobal: true, preferredRivalId: 'rival-ee' },
+  { from: 'LHR', to: 'TPE', tier: 'full-service', freq: 1, strength: 1.08, isGlobal: true, preferredRivalId: 'rival-ee' },
+  { from: 'FRA', to: 'HND', tier: 'full-service', freq: 1, strength: 1.1, isGlobal: true, preferredRivalId: 'rival-ee' },
+  { from: 'LHR', to: 'HKG', tier: 'full-service', freq: 1, strength: 1.12, isGlobal: true, preferredRivalId: 'rival-ee' },
+  { from: 'CDG', to: 'TPE', tier: 'full-service', freq: 1, strength: 1.05, isGlobal: true, preferredRivalId: 'rival-ee' },
+  { from: 'AKL', to: 'DXB', tier: 'full-service', freq: 1, strength: 1.14, isGlobal: true, preferredRivalId: 'rival-ma' },
+  { from: 'SYD', to: 'DOH', tier: 'full-service', freq: 1, strength: 1.12, isGlobal: true, preferredRivalId: 'rival-ma' },
+  { from: 'DOH', to: 'LHR', tier: 'full-service', freq: 2, strength: 1.16, isGlobal: true, preferredRivalId: 'rival-ma' },
+  { from: 'DXB', to: 'CDG', tier: 'full-service', freq: 2, strength: 1.12, isGlobal: true, preferredRivalId: 'rival-ma' },
+  { from: 'DXB', to: 'FRA', tier: 'full-service', freq: 1, strength: 1.1, isGlobal: true, preferredRivalId: 'rival-ma' },
+  { from: 'SYD', to: 'LAX', tier: 'full-service', freq: 1, strength: 1.08, isGlobal: true },
+  { from: 'AKL', to: 'LAX', tier: 'full-service', freq: 1, strength: 1.05, isGlobal: true },
+  { from: 'SIN', to: 'LHR', tier: 'full-service', freq: 1, strength: 1.12, isGlobal: true },
 ];
 
 export function createInitialRivals(): RivalAirline[] {
@@ -1174,6 +1305,78 @@ export function createInitialRivals(): RivalAirline[] {
   ];
 }
 
+export function createGlobalRivals(): RivalAirline[] {
+  return [
+    {
+      id: 'rival-ee',
+      name: 'Eurasia Express',
+      code: 'EE',
+      color: '#6B4E3D',
+      reputation: 79,
+      canOverflyNorthernAirspace: true,
+      isGlobalRival: true,
+      routes: [
+        {
+          routeId: routeKey('LHR', 'HND'),
+          from: 'LHR',
+          to: 'HND',
+          serviceTier: 'full-service',
+          dailyFrequency: 1,
+          strength: 1.12,
+        },
+        {
+          routeId: routeKey('FRA', 'HKG'),
+          from: 'FRA',
+          to: 'HKG',
+          serviceTier: 'full-service',
+          dailyFrequency: 1,
+          strength: 1.08,
+        },
+      ],
+    },
+    {
+      id: 'rival-ma',
+      name: 'Mirage Air',
+      code: 'MA',
+      color: '#9E6B38',
+      reputation: 83,
+      isGlobalRival: true,
+      routes: [
+        {
+          routeId: routeKey('SYD', 'DXB'),
+          from: 'SYD',
+          to: 'DXB',
+          serviceTier: 'full-service',
+          dailyFrequency: 2,
+          strength: 1.16,
+        },
+        {
+          routeId: routeKey('DXB', 'LHR'),
+          from: 'DXB',
+          to: 'LHR',
+          serviceTier: 'full-service',
+          dailyFrequency: 2,
+          strength: 1.18,
+        },
+        {
+          routeId: routeKey('MEL', 'DOH'),
+          from: 'MEL',
+          to: 'DOH',
+          serviceTier: 'full-service',
+          dailyFrequency: 1,
+          strength: 1.12,
+        },
+      ],
+    },
+  ];
+}
+
+export function ensureGlobalRivalsActivated(rivals: RivalAirline[]): RivalAirline[] {
+  const existingIds = new Set(rivals.map((r) => r.id));
+  const toAdd = createGlobalRivals().filter((r) => !existingIds.has(r.id));
+  return toAdd.length > 0 ? [...rivals, ...toAdd] : rivals;
+}
+
 export function createPreStartState(gameMode: GameMode = 'executive'): GameState {
   const modeCfg = GAME_MODE_CONFIG[gameMode];
   const sandbox = gameMode === 'sandbox';
@@ -1184,6 +1387,9 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     airlineName: 'Southern Cross',
     apacUnlocked: sandbox,
     apacEligible: sandbox,
+    globalUnlocked: sandbox,
+    globalEligible: sandbox,
+    northernAirspacePolicy: 'avoid',
     year: 2026,
     month: 1,
     day: 1,
@@ -1207,13 +1413,17 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     cumulativeCargoRevenue: 0,
     weatherEventsResolvedHighRep: 0,
     winterHighLoadDays: 0,
+    airspaceDetourProfitableDays: 0,
+    globalEventsResolvedCount: 0,
     maxActiveRoutes: 0,
     peakFleetSize: 0,
     maintenancePolicy: 'standard',
     fuelPriceTier: 'normal',
     fuelPriceMult: FUEL_PRICE_CONFIG.normal.mult,
     usedMarket: generateUsedMarket(0),
-    rivals: createInitialRivals(),
+    rivals: sandbox
+      ? ensureGlobalRivalsActivated(createInitialRivals())
+      : createInitialRivals(),
     airports: createInitialAirports(),
     routes: [],
     tagServices: [],
@@ -1223,8 +1433,11 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     nextEventSeq: 1,
     daysSinceLastEvent: 0,
     daysSinceLastMinorEvent: 0,
+    daysSinceLastGlobalEvent: 0,
     lastMajorEventRealMs: 0,
     activeEvent: null,
+    activeGlobalEvent: null,
+    globalModifiers: createEmptyGlobalModifiers(),
     gameOver: null,
     eventsResolvedCount: 0,
     notices: [],
@@ -1290,6 +1503,9 @@ export function startGameWithHub(
     airlineName: cleanName,
     apacUnlocked: sandbox,
     apacEligible: sandbox,
+    globalUnlocked: sandbox,
+    globalEligible: sandbox,
+    northernAirspacePolicy: 'avoid',
     year: 2026,
     month: 1,
     day: 1,
@@ -1313,13 +1529,17 @@ export function startGameWithHub(
     cumulativeCargoRevenue: 0,
     weatherEventsResolvedHighRep: 0,
     winterHighLoadDays: 0,
+    airspaceDetourProfitableDays: 0,
+    globalEventsResolvedCount: 0,
     maxActiveRoutes: 0,
     peakFleetSize: starterFleet.length,
     maintenancePolicy: 'standard',
     fuelPriceTier: 'normal',
     fuelPriceMult: FUEL_PRICE_CONFIG.normal.mult,
     usedMarket: generateUsedMarket(0),
-    rivals: createInitialRivals(),
+    rivals: sandbox
+      ? ensureGlobalRivalsActivated(createInitialRivals())
+      : createInitialRivals(),
     airports: createInitialAirports(hubSpec.code),
     routes: [],
     tagServices: [],
@@ -1329,15 +1549,18 @@ export function startGameWithHub(
     nextEventSeq: 1,
     daysSinceLastEvent: 0,
     daysSinceLastMinorEvent: 0,
+    daysSinceLastGlobalEvent: 0,
     lastMajorEventRealMs: 0,
     activeEvent: null,
+    activeGlobalEvent: null,
+    globalModifiers: createEmptyGlobalModifiers(),
     gameOver: null,
     eventsResolvedCount: 0,
     notices: [
       {
         id: 1,
         message: sandbox
-          ? `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}) in Sandbox mode with Asia-Pacific gateways unlocked! Toggle APAC on the map to fly long-haul.`
+          ? `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}) in Sandbox mode with APAC & Global gateways unlocked! Toggle APAC or GLOBAL on the map to fly intercontinental.`
           : `${cleanName} hub opened at ${hubSpec.name} (${hubSpec.code}) in ${modeCfg.label} mode. Drag from ${hubSpec.code} to any city to launch your first route.`,
         tone: 'info',
         createdAt: Date.now(),
@@ -1399,12 +1622,28 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   const adj = new Map<string, Set<string>>();
 
   const nextRoutes: Route[] = state.routes.map((r) => {
+    const specA = AIRPORTS_BY_CODE[r.from];
+    const specB = AIRPORTS_BY_CODE[r.to];
+    const airspace = computeRouteAirspaceDistance(
+      specA,
+      specB,
+      state.northernAirspacePolicy,
+      state.globalModifiers
+    );
+
     const assignedAircraftIds = state.fleet
       .filter((ac) => ac.assignments.some((a) => a.routeId === r.id && a.dailyRoundTrips > 0))
       .map((ac) => ac.id);
 
     const clone: Route = {
       ...r,
+      distanceKm: airspace.distanceKm,
+      effectiveDistanceKm: airspace.effectiveDistanceKm,
+      crossesNorthernAirspace: airspace.crossesNorthernAirspace,
+      detourPct: airspace.detourPct,
+      notamDetourPct: airspace.notamDetourPct,
+      pausedByNotam: airspace.pausedByNotam,
+      warRiskSurcharge: airspace.warRiskSurcharge,
       aircraftIds: assignedAircraftIds,
       connectingDemand: 0,
       activeAircraftCount: 0,
@@ -1433,11 +1672,11 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       rtSum += rt;
     }
 
-    clone.dailyRoundTrips = rtSum;
-    airports[clone.from].usedSlots += rtSum;
-    airports[clone.to].usedSlots += rtSum;
+    clone.dailyRoundTrips = clone.pausedByNotam ? 0 : rtSum;
+    airports[clone.from].usedSlots += clone.dailyRoundTrips;
+    airports[clone.to].usedSlots += clone.dailyRoundTrips;
 
-    if (clone.activeAircraftCount > 0) {
+    if (clone.activeAircraftCount > 0 && !clone.pausedByNotam) {
       activeRouteByPair.set(key, clone);
       if (!adj.has(clone.from)) adj.set(clone.from, new Set());
       if (!adj.has(clone.to)) adj.set(clone.to, new Set());
@@ -1537,10 +1776,19 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   // Count active domestic/regional feeder spokes at each ANZ player hub
   const domesticFeedersByHub = new Map<string, number>();
   for (const r of nextRoutes) {
-    if (r.activeAircraftCount <= 0) continue;
+    if (r.activeAircraftCount <= 0 || r.pausedByNotam) continue;
     const sA = AIRPORTS_BY_CODE[r.from];
     const sB = AIRPORTS_BY_CODE[r.to];
-    if (!sA || !sB || sA.isApacGateway || sB.isApacGateway) continue;
+    if (
+      !sA ||
+      !sB ||
+      sA.isApacGateway ||
+      sB.isApacGateway ||
+      sA.isGlobalGateway ||
+      sB.isGlobalGateway
+    ) {
+      continue;
+    }
     if (sA.country !== sB.country) continue;
     if (airports[r.from]?.isHub) {
       domesticFeedersByHub.set(r.from, (domesticFeedersByHub.get(r.from) ?? 0) + 1);
@@ -1570,6 +1818,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     const specB = AIRPORTS_BY_CODE[r.to];
     const apA = airports[r.from];
     const apB = airports[r.to];
+    const effDistKm = getEffectiveRouteDistanceKm(r);
 
     const od = calculateDirectODDemand(
       specA,
@@ -1596,11 +1845,11 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     let hubFeedBonusPct = 0;
     if (specA.country !== specB.country) {
       const spokesA =
-        apA.isHub && !specA.isApacGateway
+        apA.isHub && !specA.isApacGateway && !specA.isGlobalGateway
           ? domesticFeedersByHub.get(r.from) ?? 0
           : 0;
       const spokesB =
-        apB.isHub && !specB.isApacGateway
+        apB.isHub && !specB.isApacGateway && !specB.isGlobalGateway
           ? domesticFeedersByHub.get(r.to) ?? 0
           : 0;
       hubFeedSpokes = Math.max(spokesA, spokesB);
@@ -1625,6 +1874,9 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       r.codeshareBonusPct = partner.feedBonusPct;
     }
 
+    const isGulfEuro = isGulfOrEuropeCorridor(specA, specB);
+    const fareWarActive = state.globalModifiers.fareWarDays > 0 && isGulfEuro;
+
     // Rival airline competition on overlapping corridors (rivals surge +1 freq during seasonal peaks)
     const overlappingRivals: {
       rival: RivalAirline;
@@ -1644,11 +1896,27 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
           : 0.94;
       const seasonalFreqBoost = od.seasonMultiplier >= 1.2 ? 1 : 0;
       const effFreq = rr.dailyFrequency + seasonalFreqBoost;
+      // Eurasia Express enjoys a real direct-overflight edge when the player detours around Russian airspace
+      const overflightAdvantage =
+        rival.canOverflyNorthernAirspace &&
+        r.crossesNorthernAirspace &&
+        state.northernAirspacePolicy === 'avoid'
+          ? 1.24
+          : 1.0;
+      // Mirage Air pushes hard during a Gulf fare war if player holds premium pricing
+      const fareWarBoost =
+        fareWarActive &&
+        rival.id === 'rival-ma' &&
+        state.globalModifiers.fareWarMode === 'premium'
+          ? 1.38
+          : 1.0;
       const rScore =
         (0.55 + effFreq * 0.35) *
         (rival.reputation / 80) *
         rTierBonus *
-        rr.strength;
+        rr.strength *
+        overflightAdvantage *
+        fareWarBoost;
       overlappingRivals.push({
         rival,
         freq: effFreq,
@@ -1673,7 +1941,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       const totalScore =
         playerScore + overlappingRivals.reduce((acc, o) => acc + o.score, 0);
 
-      playerShare = Math.max(0.28, Math.min(0.88, playerScore / totalScore));
+      playerShare = Math.max(0.26, Math.min(0.88, playerScore / totalScore));
       const rivalPool = 1 - playerShare;
       const rivalSum = overlappingRivals.reduce((acc, o) => acc + o.score, 0);
       for (const o of overlappingRivals) {
@@ -1686,6 +1954,9 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
           serviceTier: o.tier,
         });
       }
+    } else if (fareWarActive && state.globalModifiers.fareWarMode === 'premium') {
+      // Mirage Air siphons some ANZ-Europe connecting demand when holding premium pricing
+      playerShare = 0.88;
     }
 
     r.playerSharePct = Math.round(playerShare * 100);
@@ -1699,6 +1970,8 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       isRegionalStarterHub(state.startingHubCode) &&
       !specA.isApacGateway &&
       !specB.isApacGateway &&
+      !specA.isGlobalGateway &&
+      !specB.isGlobalGateway &&
       (r.from === state.startingHubCode || r.to === state.startingHubCode);
     const regionalHomeDemandMult = isRegionalHomeSector ? 1.14 : 1.0;
     const regionalLandingFeeMult = isRegionalHomeSector ? 0.8 : 1.0;
@@ -1738,45 +2011,67 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     r.knockOnRiskLevel =
       knockScore >= 0.36 ? 'High' : knockScore >= 0.22 ? 'Moderate' : 'Low';
 
-    // Gate-slot cap throttling
+    // Gate-slot cap throttling + Gulf shamal sandstorm visibility slowdown
     const ratioA = apA.usedSlots > apA.gateSlots ? apA.gateSlots / apA.usedSlots : 1;
     const ratioB = apB.usedSlots > apB.gateSlots ? apB.gateSlots / apB.usedSlots : 1;
-    r.throttleFactor = Math.min(ratioA, ratioB);
+    const isShamalAffected =
+      state.globalModifiers.shamalDays > 0 &&
+      (GULF_AIRPORT_CODES.has(r.from) || GULF_AIRPORT_CODES.has(r.to));
+    const shamalCapMult = isShamalAffected
+      ? state.globalModifiers.shamalMode === 'delay'
+        ? 0.75
+        : 0.9
+      : 1.0;
+    r.throttleFactor = Math.min(ratioA, ratioB) * shamalCapMult;
 
     let rawSeats = 0;
     let routeFlightCost = 0;
     let routeCargoTonnesDaily = 0;
 
-    for (const acId of r.aircraftIds) {
-      const ac = fleetById[acId];
-      if (!ac || ac.aogDaysRemaining > 0) continue;
-      const acSpec = AIRCRAFT_BY_CODE[ac.specCode];
-      if (!acSpec) continue;
-      const rt = getAircraftRouteFrequency(ac, r.id);
-      if (rt <= 0) continue;
-      rawSeats += acSpec.seats * 2 * rt;
-      const legs = 2 * rt;
-      const fuelWeight = getAircraftFuelWeight(acSpec);
-      const fuelAdjustedCostPerKm =
-        acSpec.operatingCostPerKm *
-        (1 - fuelWeight + fuelWeight * state.fuelPriceMult * ac.fuelBurnMult);
-      routeFlightCost +=
-        legs *
-        (r.distanceKm * fuelAdjustedCostPerKm +
-          acSpec.landingFee * regionalLandingFeeMult);
-      routeCargoTonnesDaily += legs * getAircraftBellyCargoTonnes(acSpec);
+    if (!r.pausedByNotam) {
+      for (const acId of r.aircraftIds) {
+        const ac = fleetById[acId];
+        if (!ac || ac.aogDaysRemaining > 0) continue;
+        const acSpec = AIRCRAFT_BY_CODE[ac.specCode];
+        if (!acSpec) continue;
+        const rt = getAircraftRouteFrequency(ac, r.id);
+        if (rt <= 0) continue;
+        rawSeats += acSpec.seats * 2 * rt;
+        const legs = 2 * rt;
+        const fuelWeight = getAircraftFuelWeight(acSpec);
+        const fuelAdjustedCostPerKm =
+          acSpec.operatingCostPerKm *
+          (1 - fuelWeight + fuelWeight * state.fuelPriceMult * ac.fuelBurnMult);
+        routeFlightCost +=
+          legs *
+          (effDistKm * fuelAdjustedCostPerKm +
+            acSpec.landingFee * regionalLandingFeeMult);
+        routeCargoTonnesDaily += legs * getAircraftBellyCargoTonnes(acSpec);
+      }
+
+      if (r.activeAircraftCount > 0 && (r.warRiskSurcharge ?? 0) > 0) {
+        routeFlightCost += r.warRiskSurcharge ?? 0;
+      }
     }
 
-    r.dailySeats = Math.round(rawSeats * r.throttleFactor);
+    r.dailySeats = r.pausedByNotam ? 0 : Math.round(rawSeats * r.throttleFactor);
     r.passengersCarried = Math.min(r.totalDemand, r.dailySeats);
-    r.unservedPassengers = Math.max(0, r.totalDemand - r.passengersCarried);
+    r.unservedPassengers = r.pausedByNotam
+      ? 0
+      : Math.max(0, r.totalDemand - r.passengersCarried);
     r.loadFactor = r.dailySeats > 0 ? r.passengersCarried / r.dailySeats : 0;
 
-    // Ticket yield (with seasonal yield cycle) + ancillary + passive belly cargo (capped at +45% stacked uplift)
+    // Ticket yield (with seasonal yield cycle & Gulf fare-war match discount) + ancillary + passive belly cargo
+    const fareWarYieldMult =
+      fareWarActive && state.globalModifiers.fareWarMode === 'match' ? 0.84 : 1.0;
     const baseFare =
       42 + r.distanceKm * 0.098 * (r.distanceKm > 1600 ? 0.92 : 1.0);
     const ticketPrice =
-      baseFare * tierCfg.baseFareMult * repYield * od.seasonYieldMultiplier;
+      baseFare *
+      tierCfg.baseFareMult *
+      repYield *
+      od.seasonYieldMultiplier *
+      fareWarYieldMult;
     routeUnitEconomics.set(r.id, {
       ticketPrice,
       ancillaryPerPax: tierCfg.ancillaryPerPax,
@@ -1852,14 +2147,27 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         leg2TierCfg.businessBonusPerIdx * avgThruBiz +
         leg2TierCfg.leisureBonusPerIdx * avgThruLei
     );
-    const thruHubMult = 1 + leg2.hubFeedBonusPct / 100;
-    const thruCodeshareMult = 1 + (leg2.codeshareBonusPct ?? 0) / 100;
+    const thruHubMult = 1 + Math.max(leg1.hubFeedBonusPct, leg2.hubFeedBonusPct) / 100;
+    const thruCodeshareMult =
+      1 + Math.max(leg1.codeshareBonusPct ?? 0, leg2.codeshareBonusPct ?? 0) / 100;
     const thruBaseOd =
       throughOd.demand / Math.max(0.1, throughOd.seasonMultiplier);
     const cappedThruUplift = Math.min(
       MAX_ROUTE_UPLIFT_MULT,
       throughOd.seasonMultiplier * thruHubMult * thruCodeshareMult
     );
+
+    const isKangarooFareWar =
+      state.globalModifiers.fareWarDays > 0 &&
+      isGulfOrEuropeCorridor(originSpec, gatewaySpec);
+    const thruDemandFareWarMult =
+      isKangarooFareWar && state.globalModifiers.fareWarMode === 'premium'
+        ? 0.85
+        : 1.0;
+    const thruYieldFareWarMult =
+      isKangarooFareWar && state.globalModifiers.fareWarMode === 'match'
+        ? 0.84
+        : 1.0;
 
     const throughDemand = Math.max(
       12,
@@ -1868,6 +2176,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
           cappedThruUplift *
           THROUGH_CONVENIENCE_MULT *
           thruTierMult *
+          thruDemandFareWarMult *
           rushDemandMult
       )
     );
@@ -1875,7 +2184,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     const leg1LocalDemand = leg1.totalDemand;
     const leg2LocalDemand = leg2.totalDemand;
 
-    if (!acSpec || ac.aogDaysRemaining > 0) {
+    if (!acSpec || ac.aogDaysRemaining > 0 || leg1.pausedByNotam || leg2.pausedByNotam) {
       return {
         ...ts,
         leg1LocalDemand,
@@ -1907,7 +2216,8 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       0.92 *
       leg2TierCfg.baseFareMult *
       repYield *
-      throughOd.seasonYieldMultiplier;
+      throughOd.seasonYieldMultiplier *
+      thruYieldFareWarMult;
     const thruAncillaryPerPax = Math.round(leg2TierCfg.ancillaryPerPax * 1.15);
     const thruServiceCostPerPax = Math.round(leg2TierCfg.serviceCostPerPax * 1.35);
     const thruUnitNet = thruTicketPrice + thruAncillaryPerPax - thruServiceCostPerPax;
@@ -2061,20 +2371,38 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   const activeRouteCount = nextRoutes.filter((r) => r.activeAircraftCount > 0).length;
   const activeAnzRouteCount = nextRoutes.filter((r) => {
     if (r.activeAircraftCount <= 0) return false;
-    return !APAC_GATEWAY_CODES.has(r.from) && !APAC_GATEWAY_CODES.has(r.to);
+    return (
+      !APAC_GATEWAY_CODES.has(r.from) &&
+      !APAC_GATEWAY_CODES.has(r.to) &&
+      !GLOBAL_GATEWAY_CODES.has(r.from) &&
+      !GLOBAL_GATEWAY_CODES.has(r.to)
+    );
   }).length;
   const hasLongRangePlane = state.fleet.some(
     (ac) => (AIRCRAFT_BY_CODE[ac.specCode]?.maxRangeKm ?? 0) >= 7000
   );
+  const ownsLongHaulWidebody = hasLongHaulWidebody(state.fleet);
+  const globalEligible =
+    state.globalUnlocked || state.gameMode === 'sandbox' || ownsLongHaulWidebody;
+  const globalUnlocked =
+    state.globalUnlocked || state.gameMode === 'sandbox' || ownsLongHaulWidebody;
+  const apacUnlocked = state.apacUnlocked || globalUnlocked;
   const apacEligible =
-    state.apacUnlocked ||
+    apacUnlocked ||
     state.gameMode === 'sandbox' ||
     activeAnzRouteCount >= 4 ||
     hasLongRangePlane;
+  const nextRivals = globalUnlocked
+    ? ensureGlobalRivalsActivated(state.rivals)
+    : state.rivals;
 
   return {
     ...state,
+    apacUnlocked,
     apacEligible,
+    globalUnlocked,
+    globalEligible,
+    rivals: nextRivals,
     airports,
     routes: nextRoutes,
     tagServices: computedTagServices,
@@ -2652,12 +2980,331 @@ export function resolveOpsEventAction(
   });
 }
 
+const GLOBAL_EVENT_COOLDOWN_DAYS = 32;
+
+/**
+ * Builds one of the 4 authentic Middle East & Global NOTAM random events.
+ */
+export function buildGlobalEvent(
+  kind: GlobalEventKind,
+  state: GameState
+): ActiveGlobalEvent {
+  if (kind === 'me-notam') {
+    const affectedCount = state.routes.filter((r) => {
+      const a = AIRPORTS_BY_CODE[r.from];
+      const b = AIRPORTS_BY_CODE[r.to];
+      return a && b && isGulfOrEuropeCorridor(a, b);
+    }).length;
+    return {
+      id: state.nextEventSeq,
+      kind,
+      notamCode: 'NOTAM A0418/26 · OMAE/OTDF FIR',
+      regionLabel: 'MIDDLE EAST CORRIDOR',
+      title: 'Middle East airspace NOTAM',
+      summary:
+        'Regional aviation authorities issued a 7-day temporary airspace corridor restriction affecting Gulf hubs (DXB/DOH) and Europe–Asia/ANZ transit tracks.',
+      durationDays: 7,
+      affectedLabel:
+        affectedCount > 0
+          ? `${affectedCount} active Gulf/Europe ${affectedCount === 1 ? 'sector' : 'sectors'}`
+          : 'DXB / DOH & Europe transit tracks',
+      choices: [
+        {
+          id: 'detour',
+          label: 'Reroute around restricted corridor',
+          tag: '+16% FUEL & BLOCK TIME · 7D',
+          cashDelta: 0,
+          repDelta: 0,
+          effectSummary:
+            'Maintain daily schedules via southern Arabian Sea / Red Sea airways (+16% distance & fuel burn for 7 days).',
+          recommended: true,
+        },
+        {
+          id: 'pause',
+          label: 'Temporarily pause affected sectors',
+          tag: 'SUSPEND 7 DAYS · REBOOK',
+          cashDelta: -85_000,
+          repDelta: -2,
+          effectSummary:
+            'Suspend DXB/DOH & Europe transit flying for 7 days to avoid detour burn (-$85K rebooking handling, -2% rep).',
+        },
+      ],
+    };
+  }
+
+  if (kind === 'gulf-shamal') {
+    return {
+      id: state.nextEventSeq,
+      kind,
+      notamCode: 'METAR SIGMET · DXB / DOH',
+      regionLabel: 'PERSIAN GULF HUBS',
+      title: 'Gulf shamal sandstorm',
+      summary:
+        'A severe northwesterly shamal wind system has dropped visibility below 400m across Dubai (DXB) and Doha (DOH) for 4 days, slowing ground turnarounds.',
+      durationDays: 4,
+      affectedLabel: 'DXB & DOH ramp turnarounds',
+      choices: [
+        {
+          id: 'delay',
+          label: 'Absorb turnaround delays',
+          tag: 'ZERO CASH · -25% CAP · 4D',
+          cashDelta: 0,
+          repDelta: -4,
+          effectSummary:
+            'Hold aircraft in sequence with no extra hotel spend (-4% reputation, -25% seat capacity at DXB/DOH for 4 days).',
+        },
+        {
+          id: 'recover',
+          label: 'Fund passenger hotel & rebooking recovery',
+          tag: '-$220K RECOVERY · +1% REP',
+          cashDelta: -220_000,
+          repDelta: 1,
+          effectSummary:
+            'Proactively lodge and rebook connecting passengers (-$220K cash, +1% reputation, milder -10% capacity impact for 4 days).',
+          recommended: true,
+        },
+      ],
+    };
+  }
+
+  if (kind === 'fuel-shock') {
+    return {
+      id: state.nextEventSeq,
+      kind,
+      notamCode: 'ENERGY BULLETIN · MARITIME CHOKEPOINT',
+      regionLabel: 'GLOBAL JET-A1 MARKET',
+      title: 'Regional maritime fuel shock',
+      summary:
+        'Tanker transit disruptions in the Middle East have triggered a 15-day global Jet-A1 spike (148% baseline), testing long-haul widebody and A380 margins.',
+      durationDays: 15,
+      affectedLabel: 'All active routes · 15-day Spike cycle',
+      choices: [
+        {
+          id: 'absorb',
+          label: 'Absorb spot jet-fuel spike',
+          tag: 'SPIKE 148% · 15 DAYS',
+          cashDelta: 0,
+          repDelta: 0,
+          effectSummary:
+            'Pay prevailing spot Jet-A1 rates (Spike 148% fuel multiplier) across your network for 15 days.',
+        },
+        {
+          id: 'hedge',
+          label: 'Execute emergency fuel hedge',
+          tag: '-$380K · CAP AT ELEVATED 122%',
+          cashDelta: -380_000,
+          repDelta: 0,
+          effectSummary:
+            'Lock short-term swap contracts (-$380K upfront) to cap fleet fuel costs at Elevated (122%) for 15 days.',
+          recommended: true,
+        },
+      ],
+    };
+  }
+
+  // gulf-fare-war
+  return {
+    id: state.nextEventSeq,
+    kind: 'gulf-fare-war',
+    notamCode: 'COMMERCIAL ALERT · MIRAGE AIR (MA)',
+    regionLabel: 'ANZ–EUROPE & GULF TRUNKS',
+    title: 'Gulf super-connector fare war',
+    summary:
+      'Mirage Air has launched an aggressive 12-day promotional sale across ANZ–Europe one-stop and Gulf connections to capture sixth-freedom traffic.',
+    durationDays: 12,
+    affectedLabel: 'Gulf & ANZ–Europe sectors (incl. tags)',
+    choices: [
+      {
+        id: 'match',
+        label: 'Match promotional fares',
+        tag: '-16% YIELD · HOLD LOAD FACTOR',
+        cashDelta: 0,
+        repDelta: 0,
+        effectSummary:
+          'Protect market share and cabin load factors across Gulf/Europe routes, accepting -16% ticket yield for 12 days.',
+      },
+      {
+        id: 'premium',
+        label: 'Hold premium pricing',
+        tag: 'PROTECT MARGIN · CEDE SHARE',
+        cashDelta: 0,
+        repDelta: 1,
+        effectSummary:
+          'Defend full fare yields and brand positioning (+1% rep), while Mirage Air gains +38% share pressure for 12 days.',
+        recommended: true,
+      },
+    ],
+  };
+}
+
+function maybeGenerateGlobalEvent(
+  state: GameState,
+  nowMs: number
+): ActiveGlobalEvent | null {
+  if (state.activeEvent || state.activeGlobalEvent) return null;
+  if (!state.apacUnlocked && !state.globalUnlocked) return null;
+
+  const activeRoutes = state.routes.filter((r) => r.activeAircraftCount > 0);
+  if (activeRoutes.length === 0) return null;
+
+  const minDays =
+    state.globalEventsResolvedCount === 0 ? 18 : GLOBAL_EVENT_COOLDOWN_DAYS;
+  if (state.daysSinceLastGlobalEvent < minDays) return null;
+
+  if (
+    state.lastMajorEventRealMs > 0 &&
+    nowMs - state.lastMajorEventRealMs < MAJOR_EVENT_REAL_COOLDOWN_MS
+  ) {
+    return null;
+  }
+
+  const overdue = state.daysSinceLastGlobalEvent - minDays;
+  const triggerProb = Math.min(0.24, 0.055 + overdue * 0.008);
+  if (Math.random() > triggerProb) return null;
+
+  const hasGulfRoute = activeRoutes.some(
+    (r) => GULF_AIRPORT_CODES.has(r.from) || GULF_AIRPORT_CODES.has(r.to)
+  );
+  const hasGulfOrEuro = activeRoutes.some((r) => {
+    const a = AIRPORTS_BY_CODE[r.from];
+    const b = AIRPORTS_BY_CODE[r.to];
+    return a && b && isGulfOrEuropeCorridor(a, b);
+  });
+
+  const candidates: { kind: GlobalEventKind; weight: number }[] = [
+    {
+      kind: 'fuel-shock',
+      weight: state.globalModifiers.fuelShockDays > 0 ? 0 : 1.2,
+    },
+    {
+      kind: 'me-notam',
+      weight:
+        state.globalModifiers.meNotamDays > 0
+          ? 0
+          : hasGulfOrEuro
+          ? 2.2
+          : state.globalUnlocked
+          ? 1.1
+          : 0.7,
+    },
+    {
+      kind: 'gulf-shamal',
+      weight:
+        state.globalModifiers.shamalDays > 0
+          ? 0
+          : hasGulfRoute
+          ? 2.4
+          : state.globalUnlocked
+          ? 0.9
+          : 0,
+    },
+    {
+      kind: 'gulf-fare-war',
+      weight:
+        state.globalModifiers.fareWarDays > 0
+          ? 0
+          : hasGulfOrEuro
+          ? 2.1
+          : state.globalUnlocked
+          ? 1.1
+          : 0,
+    },
+  ];
+  const pool = candidates.filter((item) => item.weight > 0);
+
+  if (pool.length === 0) return null;
+
+  const total = pool.reduce((s, item) => s + item.weight, 0);
+  let roll = Math.random() * total;
+  let picked = pool[pool.length - 1].kind;
+  for (const item of pool) {
+    roll -= item.weight;
+    if (roll <= 0) {
+      picked = item.kind;
+      break;
+    }
+  }
+
+  return buildGlobalEvent(picked, state);
+}
+
+/**
+ * Resolves the active Middle East / Global NOTAM event, applies immediate cash/reputation
+ * effects and timed network modifiers, and resumes simulation speed cleanly.
+ */
+export function resolveGlobalEventAction(
+  state: GameState,
+  choiceId: string
+): GameState {
+  const event = state.activeGlobalEvent;
+  if (!event) return state;
+
+  const choice =
+    event.choices.find((c) => c.id === choiceId) ?? event.choices[0];
+  if (!choice) return state;
+
+  const repFloor = state.gameMode === 'sandbox' ? 20 : 0;
+  const nextReputation = Math.max(
+    repFloor,
+    Math.min(100, state.reputation + choice.repDelta)
+  );
+  let nextCash = state.cash + choice.cashDelta;
+  if (state.gameMode === 'sandbox' && nextCash < SANDBOX_REPLENISH_FLOOR) {
+    nextCash = SANDBOX_STARTING_CASH;
+  }
+
+  const nextModifiers: ActiveGlobalModifiers = { ...state.globalModifiers };
+  let nextFuelTier = state.fuelPriceTier;
+  let nextFuelMult = state.fuelPriceMult;
+
+  if (event.kind === 'me-notam') {
+    nextModifiers.meNotamDays = event.durationDays;
+    nextModifiers.meNotamMode = choice.id === 'pause' ? 'pause' : 'detour';
+  } else if (event.kind === 'gulf-shamal') {
+    nextModifiers.shamalDays = event.durationDays;
+    nextModifiers.shamalMode = choice.id === 'recover' ? 'recover' : 'delay';
+  } else if (event.kind === 'fuel-shock') {
+    nextModifiers.fuelShockDays = event.durationDays;
+    nextModifiers.fuelShockTier = choice.id === 'hedge' ? 'elevated' : 'spike';
+    nextFuelTier = nextModifiers.fuelShockTier;
+    nextFuelMult = FUEL_PRICE_CONFIG[nextFuelTier].mult;
+  } else if (event.kind === 'gulf-fare-war') {
+    nextModifiers.fareWarDays = event.durationDays;
+    nextModifiers.fareWarMode = choice.id === 'match' ? 'match' : 'premium';
+  }
+
+  const summaryMsg = `NOTAM resolved (${event.title}): ${choice.label}${
+    choice.cashDelta !== 0 ? ` (${formatMoneyCompact(choice.cashDelta, true)})` : ''
+  }${choice.repDelta !== 0 ? ` · Rep ${choice.repDelta > 0 ? `+${choice.repDelta}%` : `${choice.repDelta}%`}` : ''}.`;
+
+  return recalculateNetworkMetrics({
+    ...state,
+    cash: nextCash,
+    reputation: nextReputation,
+    fuelPriceTier: nextFuelTier,
+    fuelPriceMult: nextFuelMult,
+    globalModifiers: nextModifiers,
+    activeGlobalEvent: null,
+    daysSinceLastGlobalEvent: 0,
+    lastMajorEventRealMs: Date.now(),
+    globalEventsResolvedCount: state.globalEventsResolvedCount + 1,
+    speed: state.resumeSpeed > 0 ? state.resumeSpeed : 1,
+    notices: pushNotice(
+      state.notices,
+      summaryMsg,
+      choice.repDelta < 0 ? 'warn' : 'info'
+    ),
+  });
+}
+
 /**
  * Advances simulation by 1 full in-game day (decrementing AOG timers, checking mode-specific
  * backlog/overflow/insolvency rules, hazards, and monthly population compounding & leases).
  */
 export function stepOneDay(prevState: GameState): GameState {
-  if (prevState.activeEvent || prevState.gameOver) return prevState;
+  if (prevState.activeEvent || prevState.activeGlobalEvent || prevState.gameOver) {
+    return prevState;
+  }
 
   const state = recalculateNetworkMetrics(prevState);
 
@@ -2682,6 +3329,55 @@ export function stepOneDay(prevState: GameState): GameState {
     }
     return ac;
   });
+
+  // Tick down active Middle East & Global NOTAM timers
+  const nextModifiers: ActiveGlobalModifiers = { ...state.globalModifiers };
+  let fuelShockJustEnded = false;
+  if (nextModifiers.meNotamDays > 0) {
+    nextModifiers.meNotamDays -= 1;
+    if (nextModifiers.meNotamDays === 0) {
+      nextModifiers.meNotamMode = null;
+      notices = pushNotice(
+        notices,
+        'Middle East airspace NOTAM expired — Gulf & Europe corridors returned to normal tracks.',
+        'good'
+      );
+    }
+  }
+  if (nextModifiers.shamalDays > 0) {
+    nextModifiers.shamalDays -= 1;
+    if (nextModifiers.shamalDays === 0) {
+      nextModifiers.shamalMode = null;
+      notices = pushNotice(
+        notices,
+        'Gulf shamal sandstorm cleared — DXB & DOH ramp visibility restored.',
+        'good'
+      );
+    }
+  }
+  if (nextModifiers.fuelShockDays > 0) {
+    nextModifiers.fuelShockDays -= 1;
+    if (nextModifiers.fuelShockDays === 0) {
+      nextModifiers.fuelShockTier = null;
+      fuelShockJustEnded = true;
+      notices = pushNotice(
+        notices,
+        'Maritime fuel shock eased — Jet-A1 market settled back toward normal levels.',
+        'good'
+      );
+    }
+  }
+  if (nextModifiers.fareWarDays > 0) {
+    nextModifiers.fareWarDays -= 1;
+    if (nextModifiers.fareWarDays === 0) {
+      nextModifiers.fareWarMode = null;
+      notices = pushNotice(
+        notices,
+        'Mirage Air promotional fare war ended across Gulf & ANZ–Europe routes.',
+        'info'
+      );
+    }
+  }
 
   const spareSeatsByAirport: Record<string, number> = {};
   for (const r of state.routes) {
@@ -2747,6 +3443,14 @@ export function stepOneDay(prevState: GameState): GameState {
       pressure,
       overflowTimer,
     };
+  }
+
+  // Northern Airspace overflight policy daily reputation drag in Western/Japanese markets
+  const activeNorthernRoutes = state.routes.filter(
+    (r) => r.activeAircraftCount > 0 && !r.pausedByNotam && r.crossesNorthernAirspace
+  );
+  if (state.northernAirspacePolicy === 'permit' && activeNorthernRoutes.length > 0) {
+    repDelta -= NORTHERN_PERMIT_DAILY_REP_DRAG;
   }
 
   if (
@@ -2862,6 +3566,14 @@ export function stepOneDay(prevState: GameState): GameState {
       ? state.winterHighLoadDays + 1
       : state.winterHighLoadDays;
 
+  // Track profitable days flying detoured northern airspace routes under 'avoid' policy
+  const hasProfitableDetour =
+    state.northernAirspacePolicy === 'avoid' &&
+    activeNorthernRoutes.some((r) => r.dailyProfit > 0);
+  const nextAirspaceDetourDays = hasProfitableDetour
+    ? state.airspaceDetourProfitableDays + 1
+    : state.airspaceDetourProfitableDays;
+
   // Executive mode tracks consecutive days below -$250K for insolvency
   let nextInsolvencyDays = 0;
   if (state.gameMode === 'executive' && nextCash < EXECUTIVE_INSOLVENCY_THRESHOLD) {
@@ -2875,10 +3587,16 @@ export function stepOneDay(prevState: GameState): GameState {
     }
   }
 
-  // Quarterly fuel price cycle (every 90 in-game days)
+  // Fuel price cycle (fuelShockDays overrides quarterly drift while active)
   let nextFuelTier: FuelPriceTier = state.fuelPriceTier;
   let nextFuelMult = state.fuelPriceMult;
-  if (nextTotalDays > 0 && nextTotalDays % 90 === 0) {
+  if (nextModifiers.fuelShockDays > 0 && nextModifiers.fuelShockTier) {
+    nextFuelTier = nextModifiers.fuelShockTier;
+    nextFuelMult = FUEL_PRICE_CONFIG[nextFuelTier].mult;
+  } else if (fuelShockJustEnded) {
+    nextFuelTier = 'normal';
+    nextFuelMult = FUEL_PRICE_CONFIG.normal.mult;
+  } else if (nextTotalDays > 0 && nextTotalDays % 90 === 0) {
     const tiers: FuelPriceTier[] = ['low', 'normal', 'elevated', 'spike'];
     const curIdx = tiers.indexOf(state.fuelPriceTier);
     const step = Math.random() < 0.55 ? 1 : -1;
@@ -2902,11 +3620,11 @@ export function stepOneDay(prevState: GameState): GameState {
       ? generateUsedMarket(nextTotalDays)
       : state.usedMarket;
 
-  // Rival AI expansion: reacts to seasonal peaks, high-yield trunks, unmanaged congestion, and unlocked APAC gateways
+  // Rival AI expansion: reacts to seasonal peaks, high-yield trunks, unmanaged congestion, APAC & Global gateways
   let nextRivals = state.rivals;
   const rivalInterval =
     state.gameMode === 'executive' && congestedCodes.length > 0 ? 25 : 45;
-  const maxRivalRoutes = state.apacUnlocked ? 8 : 5;
+  const maxRivalRoutes = state.globalUnlocked ? 10 : state.apacUnlocked ? 8 : 5;
   if (nextTotalDays > 0 && nextTotalDays % rivalInterval === 0) {
     const rivalIdx = Math.floor((nextTotalDays / rivalInterval) % state.rivals.length);
     const targetRival = state.rivals[rivalIdx];
@@ -2922,6 +3640,9 @@ export function stepOneDay(prevState: GameState): GameState {
       const eligibleCorridors = RIVAL_CORRIDORS.filter((c) => {
         if (taken.has(routeKey(c.from, c.to))) return false;
         if (c.isApac && !state.apacUnlocked) return false;
+        if (c.isGlobal && !state.globalUnlocked) return false;
+        if (targetRival.isGlobalRival && !c.isGlobal && !c.isApac) return false;
+        if (c.preferredRivalId && c.preferredRivalId !== targetRival.id) return false;
         return true;
       });
 
@@ -2936,20 +3657,18 @@ export function stepOneDay(prevState: GameState): GameState {
         const avgBiz = (specA.businessIndex + specB.businessIndex) / 2;
 
         let score = c.strength * 10;
-        // Strongly favour active seasonal peaks (e.g. winter ski / sun escapes, summer Tasman/APAC)
         if (season.demandMultiplier >= 1.2) score += 14 * (season.demandMultiplier - 1);
-        // Target high-yield business trunks & player's most profitable routes
         if (avgBiz >= 8.5) score += 4.5;
         if (profitablePlayerIds.has(rid)) score += 6.0;
-        // In Executive mode, aggressively enter corridors touching congested player hubs
         if (
           state.gameMode === 'executive' &&
           (congestedSet.has(c.from) || congestedSet.has(c.to))
         ) {
           score += 9.5;
         }
-        // Once APAC unlocks, encourage regional international competition
         if (c.isApac && state.apacUnlocked) score += 5.5;
+        if (c.isGlobal && state.globalUnlocked) score += 6.5;
+        if (c.preferredRivalId === targetRival.id) score += 8.0;
 
         if (score > bestScore) {
           bestScore = score;
@@ -2980,7 +3699,11 @@ export function stepOneDay(prevState: GameState): GameState {
         notices = pushNotice(
           notices,
           `${targetRival.name} (${targetRival.code}) launched ${
-            bestCandidate.isApac ? 'Asia-Pacific ' : ''
+            bestCandidate.isGlobal
+              ? 'intercontinental '
+              : bestCandidate.isApac
+              ? 'Asia-Pacific '
+              : ''
           }flights on ${bestCandidate.from} ⇄ ${bestCandidate.to}.`,
           'info'
         );
@@ -3045,7 +3768,12 @@ export function stepOneDay(prevState: GameState): GameState {
           `${partner.name} (${partner.hubCode}) suspended your codeshare agreement after reputation fell below ${partner.suspendReputation}%.`,
           'warn'
         );
-        return { ...ag, status: 'suspended', lowRepDays };
+        return {
+          ...ag,
+          status: 'suspended',
+          lowRepDays,
+          suspendedReason: 'reputation',
+        };
       }
       if (ag.status === 'active') {
         notices = pushNotice(
@@ -3072,6 +3800,10 @@ export function stepOneDay(prevState: GameState): GameState {
   const hasFlyingRoutes = state.routes.some((r) => r.activeAircraftCount > 0);
   const nextDaysSinceEvent = hasFlyingRoutes ? state.daysSinceLastEvent + 1 : 0;
   const nextDaysSinceMinor = hasFlyingRoutes ? state.daysSinceLastMinorEvent + 1 : 0;
+  const nextDaysSinceGlobal =
+    hasFlyingRoutes && (state.apacUnlocked || state.globalUnlocked)
+      ? state.daysSinceLastGlobalEvent + 1
+      : 0;
 
   let updated = recalculateNetworkMetrics({
     ...state,
@@ -3085,6 +3817,7 @@ export function stepOneDay(prevState: GameState): GameState {
     totalPassengersCarried: nextTotalPassengers,
     cumulativeCargoRevenue: state.cumulativeCargoRevenue + state.dailyCargoRevenue,
     winterHighLoadDays: nextWinterHighLoadDays,
+    airspaceDetourProfitableDays: nextAirspaceDetourDays,
     peakFleetSize: nextPeakFleet,
     fuelPriceTier: nextFuelTier,
     fuelPriceMult: nextFuelMult,
@@ -3093,8 +3826,10 @@ export function stepOneDay(prevState: GameState): GameState {
     airports: nextAirports,
     codeshares: nextCodeshares,
     fleet: nextFleet,
+    globalModifiers: nextModifiers,
     daysSinceLastEvent: nextDaysSinceEvent,
     daysSinceLastMinorEvent: nextDaysSinceMinor,
+    daysSinceLastGlobalEvent: nextDaysSinceGlobal,
     gameOver,
     speed: gameOver ? 0 : state.speed,
     notices,
@@ -3106,7 +3841,7 @@ export function stepOneDay(prevState: GameState): GameState {
 
   const nowMs = Date.now();
 
-  // Roll major crisis first (dual cooldown: in-game days + 35s real-world)
+  // Roll major ops crisis first (dual cooldown: in-game days + 35s real-world)
   const triggered = maybeGenerateOpsEvent(updated, nowMs);
   if (triggered) {
     updated = {
@@ -3118,26 +3853,39 @@ export function stepOneDay(prevState: GameState): GameState {
       speed: 0, // pause cleanly while player handles Operations Dispatch
     };
   } else {
-    // Minor weather slowdowns / routine delays: auto-handled with non-blocking toast
-    const minor = maybeApplyMinorOpsDelay(updated);
-    if (minor) {
-      const minorRep = Math.max(
-        repFloor,
-        Math.min(100, updated.reputation + minor.repDelta)
-      );
-      let minorCash = updated.cash + minor.cashDelta;
-      if (updated.gameMode === 'sandbox' && minorCash < SANDBOX_REPLENISH_FLOOR) {
-        minorCash = SANDBOX_STARTING_CASH;
-      }
+    // Roll Middle East & Global NOTAM random events once APAC or GLOBAL is unlocked
+    const globalTriggered = maybeGenerateGlobalEvent(updated, nowMs);
+    if (globalTriggered) {
       updated = {
         ...updated,
-        cash: minorCash,
-        reputation: minorRep,
-        daysSinceLastMinorEvent: 0,
-        notices: minor.notice
-          ? pushNotice(updated.notices, minor.notice, 'warn')
-          : updated.notices,
+        activeGlobalEvent: globalTriggered,
+        nextEventSeq: updated.nextEventSeq + 1,
+        lastMajorEventRealMs: nowMs,
+        resumeSpeed: updated.speed > 0 ? updated.speed : updated.resumeSpeed,
+        speed: 0,
       };
+    } else {
+      // Minor weather slowdowns / routine delays: auto-handled with non-blocking toast
+      const minor = maybeApplyMinorOpsDelay(updated);
+      if (minor) {
+        const minorRep = Math.max(
+          repFloor,
+          Math.min(100, updated.reputation + minor.repDelta)
+        );
+        let minorCash = updated.cash + minor.cashDelta;
+        if (updated.gameMode === 'sandbox' && minorCash < SANDBOX_REPLENISH_FLOOR) {
+          minorCash = SANDBOX_STARTING_CASH;
+        }
+        updated = {
+          ...updated,
+          cash: minorCash,
+          reputation: minorRep,
+          daysSinceLastMinorEvent: 0,
+          notices: minor.notice
+            ? pushNotice(updated.notices, minor.notice, 'warn')
+            : updated.notices,
+        };
+      }
     }
   }
 
@@ -3168,6 +3916,157 @@ export function unlockApacGatewaysAction(state: GameState): GameState {
   });
 }
 
+export function unlockGlobalGatewaysAction(state: GameState): GameState {
+  if (state.globalUnlocked) return state;
+  if (!state.globalEligible && state.gameMode !== 'sandbox') {
+    return {
+      ...state,
+      notices: pushNotice(
+        state.notices,
+        'Acquire a long-haul widebody (A330-900neo, B787-9, A350-900, or A380-800) to unlock Global gateways.',
+        'warn'
+      ),
+    };
+  }
+  return recalculateNetworkMetrics({
+    ...state,
+    apacUnlocked: true,
+    apacEligible: true,
+    globalUnlocked: true,
+    globalEligible: true,
+    rivals: ensureGlobalRivalsActivated(state.rivals),
+    notices: pushNotice(
+      state.notices,
+      'Global gateways unlocked! DXB, DOH, LHR, CDG, FRA, LAX, SFO, YVR & JFK are now open — Eurasia Express & Mirage Air have entered the skies.',
+      'good'
+    ),
+  });
+}
+
+/**
+ * Sets airline-level Northern Airspace (Russia) routing policy:
+ * - 'avoid' (default): routes crossing Russian airspace detour south (+14-18% distance/fuel/time), checking range against detoured distance.
+ * - 'permit': shorter direct track, but adds $18K/day war-risk surcharge per route, daily reputation drag, and suspends/blocks Western & Japanese codeshares (Nihon Sky & Albion Air).
+ */
+export function setNorthernAirspacePolicyAction(
+  state: GameState,
+  policy: NorthernAirspacePolicy
+): GameState {
+  if (state.northernAirspacePolicy === policy) return state;
+
+  let notices = state.notices;
+  let nextCodeshares = state.codeshares;
+  let nextFleet = state.fleet;
+  let nextTagServices = state.tagServices;
+
+  if (policy === 'permit') {
+    const suspendedNames: string[] = [];
+    nextCodeshares = state.codeshares.map((ag) => {
+      if (ag.status === 'suspended') return ag;
+      const partner = CODESHARE_PARTNERS_BY_ID[ag.partnerId];
+      if (!partner?.blockedByNorthernOverflight) return ag;
+      suspendedNames.push(`${partner.name} (${partner.hubCode})`);
+      return {
+        ...ag,
+        status: 'suspended',
+        suspendedReason: 'airspace',
+      };
+    });
+
+    notices = pushNotice(
+      notices,
+      suspendedNames.length > 0
+        ? `Northern overflight permitted: direct great-circle tracks enabled (+$18K/day war-risk per crossing sector). Suspended codeshares: ${suspendedNames.join(', ')}.`
+        : 'Northern overflight permitted: direct great-circle tracks enabled (+$18K/day war-risk, Western/Japanese reputation drag, blocks Nihon Sky & Albion Air codeshares).',
+      'warn'
+    );
+  } else {
+    // Switching back to 'avoid': check if any aircraft now exceeds maxRangeKm at the detoured distance
+    const affectedRoutes = new Map<string, { route: Route; detouredKm: number }>();
+    for (const r of state.routes) {
+      const a = AIRPORTS_BY_CODE[r.from];
+      const b = AIRPORTS_BY_CODE[r.to];
+      if (!a || !b) continue;
+      const airspace = computeRouteAirspaceDistance(a, b, 'avoid', state.globalModifiers);
+      if (airspace.crossesNorthernAirspace) {
+        affectedRoutes.set(r.id, { route: r, detouredKm: airspace.effectiveDistanceKm });
+      }
+    }
+
+    const unassignedNotes: string[] = [];
+    nextFleet = state.fleet.map((ac) => {
+      const spec = AIRCRAFT_BY_CODE[ac.specCode];
+      if (!spec) return ac;
+      const outOfRangeIds = new Set<string>();
+      for (const assign of ac.assignments) {
+        const info = affectedRoutes.get(assign.routeId);
+        if (info && info.detouredKm > spec.maxRangeKm) {
+          outOfRangeIds.add(assign.routeId);
+          unassignedNotes.push(
+            `${ac.registration} off ${info.route.from}⇄${info.route.to} (${info.detouredKm.toLocaleString()} km detour > ${spec.maxRangeKm.toLocaleString()} km range)`
+          );
+        }
+      }
+      if (outOfRangeIds.size === 0) return ac;
+      const stripped: OwnedAircraft = {
+        ...ac,
+        assignments: ac.assignments.filter((a) => !outOfRangeIds.has(a.routeId)),
+      };
+      const pruned = pruneDisconnectedAssignments(stripped, state.routes);
+      return {
+        ...stripped,
+        assignments: pruned.assignments,
+      };
+    });
+
+    // Drop any tag service whose aircraft was unassigned due to range limit
+    const activeAssignmentsByAc = new Map(
+      nextFleet.map((ac) => [ac.id, new Set(ac.assignments.map((a) => a.routeId))])
+    );
+    nextTagServices = state.tagServices.filter((ts) => {
+      const assigned = activeAssignmentsByAc.get(ts.aircraftId);
+      return Boolean(assigned && assigned.has(ts.leg1RouteId) && assigned.has(ts.leg2RouteId));
+    });
+
+    // Restore codeshares suspended solely due to northern overflight if reputation still meets standing
+    const restoredNames: string[] = [];
+    nextCodeshares = state.codeshares.map((ag) => {
+      if (ag.status !== 'suspended' || ag.suspendedReason !== 'airspace') return ag;
+      const partner = CODESHARE_PARTNERS_BY_ID[ag.partnerId];
+      if (!partner) return ag;
+      if (state.reputation >= partner.suspendReputation) {
+        restoredNames.push(partner.name);
+        return {
+          ...ag,
+          status: 'active',
+          lowRepDays: 0,
+          suspendedReason: undefined,
+        };
+      }
+      return { ...ag, suspendedReason: undefined };
+    });
+
+    const restoreSuffix =
+      restoredNames.length > 0 ? ` Restored ${restoredNames.join(', ')} codeshare.` : '';
+    const unassignSuffix =
+      unassignedNotes.length > 0 ? ` Auto-unassigned: ${unassignedNotes.join('; ')}.` : '';
+    notices = pushNotice(
+      notices,
+      `Northern Airspace avoidance active: Europe–Asia corridors rerouted south (+14–18% distance/fuel).${restoreSuffix}${unassignSuffix}`,
+      unassignedNotes.length > 0 ? 'warn' : 'good'
+    );
+  }
+
+  return recalculateNetworkMetrics({
+    ...state,
+    northernAirspacePolicy: policy,
+    codeshares: nextCodeshares,
+    fleet: nextFleet,
+    tagServices: nextTagServices,
+    notices,
+  });
+}
+
 export function openRouteAction(
   state: GameState,
   fromCode: string,
@@ -3185,6 +4084,24 @@ export function openRouteAction(
   const specA = AIRPORTS_BY_CODE[fromCode];
   const specB = AIRPORTS_BY_CODE[toCode];
   if (!specA || !specB) return { state, routeId: null, error: 'Unknown airport' };
+
+  if (
+    (specA.isGlobalGateway || specB.isGlobalGateway) &&
+    !state.globalUnlocked
+  ) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          'Global gateways locked — acquire a long-haul widebody (A330-900neo, B787-9, A350-900, or A380-800) to unlock Europe, Middle East & North America.',
+          'warn'
+        ),
+      },
+      routeId: null,
+      error: 'Global gateways locked',
+    };
+  }
 
   if (
     (specA.isApacGateway || specB.isApacGateway) &&
@@ -3206,18 +4123,32 @@ export function openRouteAction(
     };
   }
 
-  const distanceKm = greatCircleDistanceKm(specA.lat, specA.lon, specB.lat, specB.lon);
+  const airspace = computeRouteAirspaceDistance(
+    specA,
+    specB,
+    state.northernAirspacePolicy,
+    state.globalModifiers
+  );
+  const distanceKm = airspace.distanceKm;
+  const effectiveDistanceKm = airspace.effectiveDistanceKm;
 
   // Default to Full-Service on strong business trunks, Low-Cost on mixed/leisure routes
   const avgBiz = (specA.businessIndex + specB.businessIndex) / 2;
   const defaultTier: ServiceTier = avgBiz >= 8 ? 'full-service' : 'low-cost';
-  const draftRoute = { id, from: fromCode, to: toCode, distanceKm, serviceTier: defaultTier };
+  const draftRoute = {
+    id,
+    from: fromCode,
+    to: toCode,
+    distanceKm,
+    effectiveDistanceKm,
+    serviceTier: defaultTier,
+  };
 
   const eligibleFleet = state.fleet.filter((ac) => {
     if (ac.aogDaysRemaining > 0) return false;
     const spec = AIRCRAFT_BY_CODE[ac.specCode];
     if (!spec) return false;
-    if (!checkAircraftRouteCompatibility(spec, specA, specB, distanceKm).compatible) {
+    if (!checkAircraftRouteCompatibility(spec, specA, specB, effectiveDistanceKm).compatible) {
       return false;
     }
     if (!checkAircraftRouteConnectivity(ac, draftRoute, state.routes).compatible) {
@@ -3255,7 +4186,7 @@ export function openRouteAction(
   let initialFreq = 1;
   if (chosen) {
     const spec = AIRCRAFT_BY_CODE[chosen.specCode];
-    const rtHours = getRoundTripHours(spec, distanceKm, defaultTier);
+    const rtHours = getRoundTripHours(spec, effectiveDistanceKm, defaultTier);
     const maxHours = getAircraftDailyHoursLimit(spec);
     const maxAdd = getMaxAdditionalRoundTrips(chosen, draftRoute, state.routes);
     const estOd = calculateDirectODDemand(
@@ -3281,6 +4212,12 @@ export function openRouteAction(
     from: fromCode,
     to: toCode,
     distanceKm,
+    effectiveDistanceKm,
+    crossesNorthernAirspace: airspace.crossesNorthernAirspace,
+    detourPct: airspace.detourPct,
+    notamDetourPct: airspace.notamDetourPct,
+    pausedByNotam: airspace.pausedByNotam,
+    warRiskSurcharge: airspace.warRiskSurcharge,
     serviceTier: defaultTier,
     aircraftIds: chosen ? [chosen.id] : [],
     directDemand: 0,
@@ -3324,9 +4261,13 @@ export function openRouteAction(
       )
     : state.fleet;
 
+  const detourNote =
+    airspace.detourPct > 0
+      ? ` (${effectiveDistanceKm.toLocaleString()} km w/ +${airspace.detourPct}% airspace detour)`
+      : '';
   const noticeMsg = chosen
-    ? `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km) with ${chosen.specCode} (${chosen.registration}, ${initialFreq}×/day).`
-    : `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km). Assign an idle or connected aircraft with spare daily hours to begin flights.`;
+    ? `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km${detourNote}) with ${chosen.specCode} (${chosen.registration}, ${initialFreq}×/day).`
+    : `Opened ${fromCode} ⇄ ${toCode} (${distanceKm.toLocaleString()} km${detourNote}). Assign an idle or connected aircraft with spare daily hours to begin flights.`;
 
   const nextState = recalculateNetworkMetrics({
     ...state,
@@ -3418,7 +4359,11 @@ export function setRouteServiceTierAction(
     if (!spec) return ac;
     const maxHours = getAircraftDailyHoursLimit(spec);
     const otherHours = getAircraftUsedHours(ac, nextRoutes, routeId);
-    const newRtHours = getRoundTripHours(spec, updatedRoute.distanceKm, serviceTier);
+    const newRtHours = getRoundTripHours(
+      spec,
+      getEffectiveRouteDistanceKm(updatedRoute),
+      serviceTier
+    );
     const totalNeeded = otherHours + existing.dailyRoundTrips * newRtHours;
 
     if (totalNeeded <= maxHours + HOURS_EPS) {
@@ -3514,7 +4459,8 @@ export function assignAircraftToRouteAction(
   const spec = AIRCRAFT_BY_CODE[ac.specCode];
   const from = AIRPORTS_BY_CODE[route.from];
   const to = AIRPORTS_BY_CODE[route.to];
-  const compat = checkAircraftRouteCompatibility(spec, from, to, route.distanceKm);
+  const effDistKm = getEffectiveRouteDistanceKm(route);
+  const compat = checkAircraftRouteCompatibility(spec, from, to, effDistKm);
   if (!compat.compatible) {
     return {
       state: {
@@ -3546,7 +4492,7 @@ export function assignAircraftToRouteAction(
 
   const existingFreq = getAircraftRouteFrequency(ac, routeId);
   const targetFreq = existingFreq > 0 ? existingFreq + dailyRoundTrips : dailyRoundTrips;
-  const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
+  const rtHours = getRoundTripHours(spec, effDistKm, route.serviceTier);
   const maxHours = getAircraftDailyHoursLimit(spec);
   const otherHours = getAircraftUsedHours(ac, state.routes, routeId);
   const neededHours = otherHours + targetFreq * rtHours;
@@ -3640,7 +4586,8 @@ export function setAircraftRouteFrequencyAction(
   const spec = AIRCRAFT_BY_CODE[ac.specCode];
   const from = AIRPORTS_BY_CODE[route.from];
   const to = AIRPORTS_BY_CODE[route.to];
-  const compat = checkAircraftRouteCompatibility(spec, from, to, route.distanceKm);
+  const effDistKm = getEffectiveRouteDistanceKm(route);
+  const compat = checkAircraftRouteCompatibility(spec, from, to, effDistKm);
   if (!compat.compatible) {
     return { state, error: compat.reason };
   }
@@ -3660,7 +4607,7 @@ export function setAircraftRouteFrequencyAction(
     };
   }
 
-  const rtHours = getRoundTripHours(spec, route.distanceKm, route.serviceTier);
+  const rtHours = getRoundTripHours(spec, effDistKm, route.serviceTier);
   const maxHours = getAircraftDailyHoursLimit(spec);
   const otherHours = getAircraftUsedHours(ac, state.routes, routeId);
 
@@ -3822,16 +4769,27 @@ export function acquireAircraftAction(
     faultRiskMult: 1.0,
   };
 
+  const unlocksGlobalNow =
+    !state.globalUnlocked && LONG_HAUL_WIDEBODY_CODES.has(spec.code);
+  let nextNotices = pushNotice(
+    state.notices,
+    `${mode === 'buy' ? 'Purchased' : 'Leased'} ${spec.code} (${registration}) — ready for assignment.`,
+    'good'
+  );
+  if (unlocksGlobalNow) {
+    nextNotices = pushNotice(
+      nextNotices,
+      'Long-haul widebody delivered! GLOBAL gateways (DXB, DOH, LHR, CDG, FRA, LAX, SFO, YVR & JFK) unlocked — Eurasia Express & Mirage Air have entered the market.',
+      'good'
+    );
+  }
+
   const nextState = recalculateNetworkMetrics({
     ...state,
     cash: spendCash(state, upfrontCost),
     fleet: [...state.fleet, newPlane],
     nextAircraftSeq: state.nextAircraftSeq + 1,
-    notices: pushNotice(
-      state.notices,
-      `${mode === 'buy' ? 'Purchased' : 'Leased'} ${spec.code} (${registration}) — ready for assignment.`,
-      'good'
-    ),
+    notices: nextNotices,
   });
 
   return { state: nextState, aircraftId: id };
@@ -3887,17 +4845,28 @@ export function buyUsedAircraftAction(
     faultRiskMult: listing.faultRiskMult,
   };
 
+  const unlocksGlobalNow =
+    !state.globalUnlocked && LONG_HAUL_WIDEBODY_CODES.has(listing.specCode);
+  let nextNotices = pushNotice(
+    state.notices,
+    `Acquired used ${listing.specCode} (${registration}, ${listing.ageYears}y) at ${listing.discountPct}% off.`,
+    'good'
+  );
+  if (unlocksGlobalNow) {
+    nextNotices = pushNotice(
+      nextNotices,
+      'Long-haul widebody delivered! GLOBAL gateways (DXB, DOH, LHR, CDG, FRA, LAX, SFO, YVR & JFK) unlocked — Eurasia Express & Mirage Air have entered the market.',
+      'good'
+    );
+  }
+
   const nextState = recalculateNetworkMetrics({
     ...state,
     cash: spendCash(state, listing.price),
     fleet: [...state.fleet, newPlane],
     usedMarket: state.usedMarket.filter((u) => u.id !== listingId),
     nextAircraftSeq: state.nextAircraftSeq + 1,
-    notices: pushNotice(
-      state.notices,
-      `Acquired used ${listing.specCode} (${registration}, ${listing.ageYears}y) at ${listing.discountPct}% off.`,
-      'good'
-    ),
+    notices: nextNotices,
   });
 
   return { state: nextState, aircraftId: id };
@@ -3958,6 +4927,18 @@ export interface EligibleTagLink {
   estimatedThroughDemand: number;
 }
 
+function getAirportTagTier(code: string): number {
+  const spec = AIRPORTS_BY_CODE[code];
+  if (!spec) return 0;
+  if (!spec.isApacGateway && !spec.isGlobalGateway) return 0; // ANZ
+  if (spec.isApacGateway) return 1; // APAC
+  if (spec.globalRegion === 'middle-east') return 2; // Middle East stopover
+  if (spec.globalRegion === 'north-america') {
+    return code === 'JFK' ? 3 : 2; // LAX/SFO/YVR stopover -> JFK gateway
+  }
+  return 3; // Europe (LHR/CDG/FRA)
+}
+
 function classifyTagPair(
   rA: Route,
   rB: Route
@@ -3968,24 +4949,44 @@ function classifyTagPair(
   stopoverCode: string;
   gatewayCode: string;
 } | null {
-  const aHasApac = APAC_GATEWAY_CODES.has(rA.from) || APAC_GATEWAY_CODES.has(rA.to);
-  const bHasApac = APAC_GATEWAY_CODES.has(rB.from) || APAC_GATEWAY_CODES.has(rB.to);
-  if (aHasApac === bHasApac) return null; // exactly one APAC gateway route + one ANZ trunk
+  // Find the single shared stopover airport between rA and rB
+  const aCodes = [rA.from, rA.to];
+  const bCodes = [rB.from, rB.to];
+  const shared = aCodes.filter((c) => bCodes.includes(c));
+  if (shared.length !== 1) return null;
 
-  const leg1 = aHasApac ? rB : rA;
-  const leg2 = aHasApac ? rA : rB;
+  const stopoverCode = shared[0];
+  const endA = rA.from === stopoverCode ? rA.to : rA.from;
+  const endB = rB.from === stopoverCode ? rB.to : rB.from;
+  if (endA === endB) return null;
 
-  // Both legs must be single-gateway APAC + ANZ domestic/trans-Tasman
-  const leg2FromApac = APAC_GATEWAY_CODES.has(leg2.from);
-  const leg2ToApac = APAC_GATEWAY_CODES.has(leg2.to);
-  if (leg2FromApac && leg2ToApac) return null;
+  const specA = AIRPORTS_BY_CODE[endA];
+  const specStop = AIRPORTS_BY_CODE[stopoverCode];
+  const specB = AIRPORTS_BY_CODE[endB];
+  if (!specA || !specStop || !specB) return null;
 
-  const gatewayCode = leg2FromApac ? leg2.from : leg2.to;
-  const stopoverCode = leg2FromApac ? leg2.to : leg2.from;
+  // At least one of the 3 airports must be an international APAC or Global gateway
+  const hasIntlGateway =
+    Boolean(specA.isApacGateway || specA.isGlobalGateway) ||
+    Boolean(specStop.isApacGateway || specStop.isGlobalGateway) ||
+    Boolean(specB.isApacGateway || specB.isGlobalGateway);
+  if (!hasIntlGateway) return null;
 
-  if (leg1.from !== stopoverCode && leg1.to !== stopoverCode) return null;
-  const originCode = leg1.from === stopoverCode ? leg1.to : leg1.from;
-  if (originCode === gatewayCode) return null;
+  // Must form a geographically sensible 1-stop corridor (not an absurd backtrack)
+  const directDist = greatCircleDistanceKm(specA.lat, specA.lon, specB.lat, specB.lon);
+  const detourRatio = (rA.distanceKm + rB.distanceKm) / Math.max(1, directDist);
+  if (detourRatio > 1.45) return null;
+
+  // Orient naturally from home/lower tier -> stopover -> distant gateway
+  // e.g. AKL -> SYD -> SIN, SYD -> SIN -> LHR, SYD -> DXB -> LHR, AKL -> LAX -> JFK
+  const tierA = getAirportTagTier(endA);
+  const tierB = getAirportTagTier(endB);
+  const aIsOrigin = tierA < tierB ? true : tierB < tierA ? false : rA.distanceKm <= rB.distanceKm;
+
+  const leg1 = aIsOrigin ? rA : rB;
+  const leg2 = aIsOrigin ? rB : rA;
+  const originCode = aIsOrigin ? endA : endB;
+  const gatewayCode = aIsOrigin ? endB : endA;
 
   return { leg1, leg2, originCode, stopoverCode, gatewayCode };
 }
@@ -4010,14 +5011,22 @@ function findCompatibleTagAircraft(
       const spec = AIRCRAFT_BY_CODE[ac.specCode];
       if (!spec) return false;
       if (
-        !checkAircraftRouteCompatibility(spec, leg1From, leg1To, leg1.distanceKm)
-          .compatible
+        !checkAircraftRouteCompatibility(
+          spec,
+          leg1From,
+          leg1To,
+          getEffectiveRouteDistanceKm(leg1)
+        ).compatible
       ) {
         return false;
       }
       if (
-        !checkAircraftRouteCompatibility(spec, leg2From, leg2To, leg2.distanceKm)
-          .compatible
+        !checkAircraftRouteCompatibility(
+          spec,
+          leg2From,
+          leg2To,
+          getEffectiveRouteDistanceKm(leg2)
+        ).compatible
       ) {
         return false;
       }
@@ -4096,8 +5105,8 @@ export function getEligibleTagLinksForRoute(
 }
 
 /**
- * Links an ANZ domestic/trans-Tasman trunk and a connected APAC gateway route into a single
- * one-stop fifth-freedom tag service operated continuously by one long-haul aircraft.
+ * Links two connected routes sharing a stopover city into a single one-stop fifth-freedom
+ * tag service (e.g. AKL–SYD–SIN, SYD–SIN–LHR, SYD–DXB–LHR, AKL–LAX–JFK) operated by one aircraft.
  */
 export function createTagServiceAction(
   state: GameState,
@@ -4132,7 +5141,7 @@ export function createTagServiceAction(
         ...state,
         notices: pushNotice(
           state.notices,
-          'Tag services must link one ANZ trunk and one connected Asia-Pacific gateway route sharing a stopover city.',
+          'Tag services must link two connected routes sharing a stopover city along an international corridor.',
           'warn'
         ),
       },
@@ -4211,7 +5220,7 @@ export function createTagServiceAction(
 }
 
 /**
- * Unlinks a fifth-freedom tag service, leaving the operating aircraft on its APAC gateway leg.
+ * Unlinks a fifth-freedom tag service, leaving the operating aircraft on its gateway leg.
  */
 export function removeTagServiceAction(
   state: GameState,
@@ -4223,7 +5232,7 @@ export function removeTagServiceAction(
   const nextTagServices = state.tagServices.filter(
     (ts) => ts.id !== tagServiceId
   );
-  // Keep the long-haul aircraft on leg2 (APAC gateway) so its daily hours stay within limit
+  // Keep the long-haul aircraft on leg2 (gateway) so its daily hours stay within limit
   const nextFleet = state.fleet.map((ac) =>
     ac.id === target.aircraftId
       ? {
@@ -4248,8 +5257,8 @@ export function removeTagServiceAction(
 }
 
 /**
- * Signs an international codeshare agreement with a fictional APAC partner carrier
- * once airline reputation is ≥70% and an active route touches that partner's gateway.
+ * Signs an international codeshare agreement with a partner carrier once airline reputation
+ * is ≥70%, an active route touches their hub, and Northern Airspace policy does not block them.
  */
 export function signCodeshareAction(
   state: GameState,
@@ -4257,6 +5266,23 @@ export function signCodeshareAction(
 ): { state: GameState; error?: string } {
   const partner = CODESHARE_PARTNERS_BY_ID[partnerId];
   if (!partner) return { state, error: 'Unknown partner carrier' };
+
+  if (
+    partner.blockedByNorthernOverflight &&
+    state.northernAirspacePolicy === 'permit'
+  ) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${partner.name} (${partner.hubCode}) blocks codeshare agreements while Northern Airspace overflight is permitted. Switch routing policy to Avoid restricted airspace first.`,
+          'warn'
+        ),
+      },
+      error: 'Blocked by Northern Airspace overflight policy',
+    };
+  }
 
   const existing = state.codeshares.find((c) => c.partnerId === partnerId);
   if (existing && existing.status !== 'suspended') {
@@ -4315,6 +5341,7 @@ export function signCodeshareAction(
     status: 'active',
     signedDay: state.totalDays,
     lowRepDays: 0,
+    suspendedReason: undefined,
   };
   const nextCodeshares = existing
     ? state.codeshares.map((c) =>

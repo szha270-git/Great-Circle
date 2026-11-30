@@ -11,6 +11,7 @@ import {
   GATE_SLOT_BUNDLE_SIZE,
   HUB_EXTRA_SLOTS,
   HUB_UPGRADE_COST,
+  NORTHERN_WAR_RISK_DAILY_PER_ROUTE,
   checkAircraftRouteCompatibility,
   checkAircraftRouteConnectivity,
   checkAircraftRouteRemoval,
@@ -18,12 +19,18 @@ import {
   getAircraftUtilisation,
   getAirportSeasonSummary,
   getCodesharePartnerForRoute,
+  getEffectiveRouteDistanceKm,
   getEligibleTagLinksForRoute,
   getGateSlotUpgradeCost,
   getMaxAdditionalRoundTrips,
   getRoundTripHours,
 } from '../sim/simulation';
-import type { GameState, Selection, ServiceTier } from '../types/game';
+import type {
+  GameState,
+  NorthernAirspacePolicy,
+  Selection,
+  ServiceTier,
+} from '../types/game';
 
 interface InspectorPanelProps {
   state: GameState;
@@ -32,6 +39,7 @@ interface InspectorPanelProps {
   onSelectRoute: (routeId: string) => void;
   onSelectAirport: (code: string) => void;
   onSetServiceTier: (routeId: string, tier: ServiceTier) => void;
+  onSetNorthernAirspacePolicy: (policy: NorthernAirspacePolicy) => void;
   onAssignAircraft: (aircraftId: string, routeId: string) => void;
   onSetAircraftFrequency: (
     aircraftId: string,
@@ -61,6 +69,7 @@ export function InspectorPanel({
   onSelectRoute,
   onSelectAirport,
   onSetServiceTier,
+  onSetNorthernAirspacePolicy,
   onAssignAircraft,
   onSetAircraftFrequency,
   onUnassignAircraft,
@@ -96,7 +105,17 @@ export function InspectorPanel({
       (r) => r.from === spec.code || r.to === spec.code
     );
     const seasonSummary = getAirportSeasonSummary(spec, state.month);
-    const isLockedGateway = Boolean(spec.isApacGateway) && !state.apacUnlocked;
+    const isLockedApac = Boolean(spec.isApacGateway) && !state.apacUnlocked;
+    const isLockedGlobal = Boolean(spec.isGlobalGateway) && !state.globalUnlocked;
+    const isLockedGateway = isLockedApac || isLockedGlobal;
+    const globalRegionBadge =
+      spec.globalRegion === 'middle-east'
+        ? 'Middle East Gateway'
+        : spec.globalRegion === 'europe'
+        ? 'Europe Gateway'
+        : spec.globalRegion === 'north-america'
+        ? 'North America Gateway'
+        : 'Global Gateway';
 
     const runwaySummary =
       spec.runwayLengthM >= 3200
@@ -135,8 +154,13 @@ export function InspectorPanel({
         <div className="card-body">
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {spec.isApacGateway ? (
-              <span className={`badge ${isLockedGateway ? 'amber' : 'teal'}`}>
-                {isLockedGateway ? 'APAC Gateway · Locked' : 'APAC International Gateway'}
+              <span className={`badge ${isLockedApac ? 'amber' : 'teal'}`}>
+                {isLockedApac ? 'APAC Gateway · Locked' : 'APAC International Gateway'}
+              </span>
+            ) : null}
+            {spec.isGlobalGateway ? (
+              <span className={`badge ${isLockedGlobal ? 'amber' : 'codeshare'}`}>
+                {isLockedGlobal ? `${globalRegionBadge} · Locked` : globalRegionBadge}
               </span>
             ) : null}
             {spec.cargoIndex && spec.cargoIndex >= 8 ? (
@@ -160,7 +184,22 @@ export function InspectorPanel({
             ) : null}
           </div>
 
-          {isLockedGateway ? (
+          {isLockedGlobal ? (
+            <div className="callout-box warn">
+              <strong>Global Gateway Locked:</strong> Acquire a long-haul widebody
+              (<strong>A330-900neo</strong>, <strong>B787-9</strong>,{' '}
+              <strong>A350-900</strong>, or <strong>A380-800</strong>) to unlock
+              Europe, Middle East, and North America corridors.
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ marginTop: 8, width: '100%', justifyContent: 'center' }}
+                onClick={onOpenMarket}
+              >
+                Open Fleet Market
+              </button>
+            </div>
+          ) : isLockedApac ? (
             <div className="callout-box warn">
               <strong>Asia-Pacific Gateway Locked:</strong>{' '}
               {state.apacEligible
@@ -273,7 +312,7 @@ export function InspectorPanel({
               <span className="mono">{formatMoneyCompact(slotCost)}</span>
             </button>
 
-            {!spec.isApacGateway && !ap.isHub ? (
+            {!spec.isApacGateway && !spec.isGlobalGateway && !ap.isHub ? (
               <button
                 id={`upgrade-hub-${spec.code}`}
                 type="button"
@@ -343,6 +382,7 @@ export function InspectorPanel({
     const fromSpec = AIRPORTS_BY_CODE[route.from];
     const toSpec = AIRPORTS_BY_CODE[route.to];
     const routeById = Object.fromEntries(state.routes.map((r) => [r.id, r]));
+    const effDistKm = getEffectiveRouteDistanceKm(route);
 
     const assignedFleet = state.fleet.filter(
       (f) => getAircraftRouteFrequency(f, route.id) > 0
@@ -354,7 +394,7 @@ export function InspectorPanel({
         const specB = AIRCRAFT_BY_CODE[b.specCode];
         const aCan =
           a.aogDaysRemaining === 0 &&
-          checkAircraftRouteCompatibility(specA, fromSpec, toSpec, route.distanceKm)
+          checkAircraftRouteCompatibility(specA, fromSpec, toSpec, effDistKm)
             .compatible &&
           checkAircraftRouteConnectivity(a, route, state.routes).compatible &&
           getMaxAdditionalRoundTrips(a, route, state.routes) >= 1
@@ -362,7 +402,7 @@ export function InspectorPanel({
             : 1;
         const bCan =
           b.aogDaysRemaining === 0 &&
-          checkAircraftRouteCompatibility(specB, fromSpec, toSpec, route.distanceKm)
+          checkAircraftRouteCompatibility(specB, fromSpec, toSpec, effDistKm)
             .compatible &&
           checkAircraftRouteConnectivity(b, route, state.routes).compatible &&
           getMaxAdditionalRoundTrips(b, route, state.routes) >= 1
@@ -379,7 +419,7 @@ export function InspectorPanel({
       if (ac.aogDaysRemaining > 0) return false;
       const spec = AIRCRAFT_BY_CODE[ac.specCode];
       return (
-        checkAircraftRouteCompatibility(spec, fromSpec, toSpec, route.distanceKm)
+        checkAircraftRouteCompatibility(spec, fromSpec, toSpec, effDistKm)
           .compatible &&
         checkAircraftRouteConnectivity(ac, route, state.routes).compatible &&
         getMaxAdditionalRoundTrips(ac, route, state.routes) >= 1
@@ -406,8 +446,13 @@ export function InspectorPanel({
     const partnerAgreement = routePartner
       ? state.codeshares.find((c) => c.partnerId === routePartner.id) ?? null
       : null;
+    const partnerBlockedByOverflight = Boolean(
+      routePartner?.blockedByNorthernOverflight &&
+        state.northernAirspacePolicy === 'permit'
+    );
     const canQuickSignPartner =
       Boolean(routePartner) &&
+      !partnerBlockedByOverflight &&
       (!partnerAgreement || partnerAgreement.status === 'suspended') &&
       route.activeAircraftCount > 0 &&
       state.reputation >= (routePartner?.minReputation ?? 70) &&
@@ -420,6 +465,9 @@ export function InspectorPanel({
           <div>
             <div className="card-kicker">
               GREAT-CIRCLE SECTOR · {route.distanceKm.toLocaleString()} KM
+              {effDistKm > route.distanceKm
+                ? ` → ${effDistKm.toLocaleString()} KM DETOUR`
+                : ''}
             </div>
             <div className="card-title-row">
               <button
@@ -462,6 +510,24 @@ export function InspectorPanel({
             <span className={`badge ${knockTone}`}>
               BITRE Cancel {route.cancelRiskPct}% · Knock-On {route.knockOnRiskLevel}
             </span>
+            {route.pausedByNotam ? (
+              <span className="badge amber" data-testid="notam-paused-badge">
+                Paused · ME Airspace NOTAM ({state.globalModifiers.meNotamDays}d)
+              </span>
+            ) : (route.notamDetourPct ?? 0) > 0 ? (
+              <span className="badge amber" data-testid="notam-detour-badge">
+                ME NOTAM Detour +{route.notamDetourPct}% ({state.globalModifiers.meNotamDays}d)
+              </span>
+            ) : null}
+            {(route.detourPct ?? 0) > 0 ? (
+              <span className="badge amber" data-testid="northern-detour-badge">
+                Northern Airspace Detour +{route.detourPct}%
+              </span>
+            ) : (route.warRiskSurcharge ?? 0) > 0 ? (
+              <span className="badge crimson" data-testid="war-risk-badge">
+                War-Risk +{formatMoneyCompact(route.warRiskSurcharge ?? 0)}/d
+              </span>
+            ) : null}
             {route.codesharePartnerName && route.codeshareBonusPct ? (
               <span
                 className={`badge ${
@@ -511,16 +577,71 @@ export function InspectorPanel({
             ) : null}
             {route.throttleFactor < 0.99 ? (
               <span className="badge crimson">
-                Gate-Throttled ({Math.round(route.throttleFactor * 100)}%)
+                Throttled ({Math.round(route.throttleFactor * 100)}%)
               </span>
             ) : null}
           </div>
+
+          {route.crossesNorthernAirspace ? (
+            <div
+              className="airspace-policy-card"
+              data-testid="route-airspace-policy-card"
+            >
+              <div className="airspace-policy-head">
+                <span className="section-label" style={{ marginBottom: 0 }}>
+                  Northern Airspace Routing Policy
+                </span>
+                <span className="mono row-sub">
+                  {state.northernAirspacePolicy === 'avoid'
+                    ? `${effDistKm.toLocaleString()} km (+${route.detourPct ?? 16}%)`
+                    : `${route.distanceKm.toLocaleString()} km direct`}
+                </span>
+              </div>
+              <div
+                className="segmented two"
+                role="group"
+                aria-label="Northern airspace routing policy"
+              >
+                <button
+                  id="route-policy-avoid"
+                  type="button"
+                  className={`seg-btn ${
+                    state.northernAirspacePolicy === 'avoid' ? 'active' : ''
+                  }`}
+                  onClick={() => onSetNorthernAirspacePolicy('avoid')}
+                >
+                  <span>Avoid restricted</span>
+                  <small>+{route.detourPct || 16}% detour · keeps alliances</small>
+                </button>
+                <button
+                  id="route-policy-permit"
+                  type="button"
+                  className={`seg-btn ${
+                    state.northernAirspacePolicy === 'permit' ? 'active' : ''
+                  }`}
+                  onClick={() => onSetNorthernAirspacePolicy('permit')}
+                >
+                  <span>Permit overflight</span>
+                  <small>
+                    +{formatMoneyCompact(NORTHERN_WAR_RISK_DAILY_PER_ROUTE)}/d war-risk
+                  </small>
+                </button>
+              </div>
+              <div className="row-sub">
+                {state.northernAirspacePolicy === 'avoid'
+                  ? 'Detouring south via Central Asia adds distance, block hours & fuel burn — Eurasia Express gains a direct-overflight edge, while Nihon Sky & Albion Air codeshares stay open.'
+                  : 'Flying direct saves fuel & time, but incurs war-risk insurance, daily Western/Japanese reputation drag, and suspends/blocks Nihon Sky & Albion Air codeshares.'}
+              </div>
+            </div>
+          ) : null}
 
           {routePartner &&
           (!partnerAgreement || partnerAgreement.status === 'suspended') ? (
             <div
               className={`callout-box ${
-                partnerAgreement?.status === 'suspended' ? 'warn' : 'info'
+                partnerBlockedByOverflight || partnerAgreement?.status === 'suspended'
+                  ? 'warn'
+                  : 'info'
               }`}
               data-testid="codeshare-offer-box"
             >
@@ -535,19 +656,31 @@ export function InspectorPanel({
               >
                 <div>
                   <strong>
-                    {partnerAgreement?.status === 'suspended'
+                    {partnerBlockedByOverflight
+                      ? `Codeshare Blocked · ${routePartner.name}`
+                      : partnerAgreement?.status === 'suspended'
                       ? `Codeshare Suspended · ${routePartner.name}`
                       : `Codeshare Available · ${routePartner.name} (${routePartner.code})`}
                   </strong>
                   <div style={{ marginTop: 2 }}>
-                    +{routePartner.feedBonusPct}% passenger &amp; cargo feed via{' '}
-                    {routePartner.hubCode} ·{' '}
-                    <span className="mono">
-                      {formatMoneyCompact(routePartner.monthlyFee)}/mo
-                    </span>
-                    {state.reputation < routePartner.minReputation
-                      ? ` (needs ≥${routePartner.minReputation}% rep)`
-                      : ''}
+                    {partnerBlockedByOverflight ? (
+                      <>
+                        Blocked while Northern overflight is permitted. Switch to{' '}
+                        <strong>Avoid restricted airspace</strong> to partner at{' '}
+                        {routePartner.hubCode}.
+                      </>
+                    ) : (
+                      <>
+                        +{routePartner.feedBonusPct}% passenger &amp; cargo feed via{' '}
+                        {routePartner.hubCode} ·{' '}
+                        <span className="mono">
+                          {formatMoneyCompact(routePartner.monthlyFee)}/mo
+                        </span>
+                        {state.reputation < routePartner.minReputation
+                          ? ` (needs ≥${routePartner.minReputation}% rep)`
+                          : ''}
+                      </>
+                    )}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -875,7 +1008,7 @@ export function InspectorPanel({
                   const freq = getAircraftRouteFrequency(ac, route.id);
                   const rtHours = getRoundTripHours(
                     spec,
-                    route.distanceKm,
+                    effDistKm,
                     route.serviceTier
                   );
                   const util = getAircraftUtilisation(ac, state.routes);
@@ -1008,7 +1141,7 @@ export function InspectorPanel({
                     spec,
                     fromSpec,
                     toSpec,
-                    route.distanceKm
+                    effDistKm
                   );
                   const connectivity = checkAircraftRouteConnectivity(
                     ac,
@@ -1017,7 +1150,7 @@ export function InspectorPanel({
                   );
                   const rtHours = getRoundTripHours(
                     spec,
-                    route.distanceKm,
+                    effDistKm,
                     route.serviceTier
                   );
                   const util = getAircraftUtilisation(ac, state.routes);

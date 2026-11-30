@@ -199,6 +199,75 @@ export function CityStampSvg({
             <path d="M26 63 Q40 60 54 63 T76 63" strokeWidth="1.6" />
           </g>
         );
+      case 'stamp-lhr':
+        // London Elizabeth Tower (Big Ben) clockface & Westminster Bridge arches
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="50,18 45,31 55,31" />
+            <rect x="43" y="31" width="14" height="14" />
+            <circle cx="50" cy="38" r="4.2" strokeWidth="1.6" />
+            <polyline points="50,35.6 50,38 52.2,38" strokeWidth="1.4" />
+            <rect x="44" y="45" width="12" height="12" />
+            <path d="M19 57 Q28 49 37 57 Q44 51 50 57 Q56 51 63 57 Q72 49 81 57" strokeWidth="1.8" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+          </g>
+        );
+      case 'stamp-dxb':
+        // Dubai tapered Burj spire, desert crescent & horizon
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="50" y1="17" x2="50" y2="27" />
+            <polyline points="48,27 52,27 53,36 47,36 48,27" />
+            <polyline points="45,36 55,36 57,46 43,46 45,36" />
+            <polyline points="40,46 60,46 63,57 37,57 40,46" />
+            <path d="M29 29 A7 7 0 1 0 36 37 A5.2 5.2 0 1 1 29 29 Z" strokeWidth="1.6" />
+            <path d="M18 57 Q30 51 40 57" strokeWidth="1.6" />
+            <path d="M60 57 Q71 52 82 57" strokeWidth="1.6" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+          </g>
+        );
+      case 'stamp-doh':
+        // Doha Arabian dhow lateen sail & Corniche bay waterlines
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M35 51 Q43 27 65 23 Q58 39 60 51 Z" />
+            <line x1="48" y1="26" x2="46" y2="51" strokeWidth="1.6" />
+            <path d="M24 51 L74 51 L67 58 L31 58 Z" />
+            <line x1="21" y1="43" x2="21" y2="51" strokeWidth="1.6" />
+            <line x1="26" y1="38" x2="26" y2="51" strokeWidth="1.6" />
+            <path d="M20 63 Q35 60 50 63 T80 63" strokeWidth="1.6" />
+          </g>
+        );
+      case 'stamp-lax':
+        // Los Angeles LAX Theme Building parabolic arches & California palms
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M23 57 Q50 18 77 57" />
+            <path d="M32 57 Q50 30 68 57" strokeWidth="1.7" />
+            <ellipse cx="50" cy="40" rx="11" ry="4.2" />
+            <line x1="50" y1="44" x2="50" y2="57" />
+            <path d="M22 44 Q18 39 14 42" strokeWidth="1.5" />
+            <path d="M22 44 Q24 37 29 39" strokeWidth="1.5" />
+            <line x1="22" y1="44" x2="21" y2="57" strokeWidth="1.6" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+          </g>
+        );
+      case 'stamp-jfk':
+        // New York Art Deco skyscraper spire & harbour rays
+        return (
+          <g fill="none" stroke={strokeColor} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="50" y1="17" x2="50" y2="27" />
+            <polygon points="46,27 54,27 55,34 45,34" />
+            <rect x="42" y="34" width="16" height="9" />
+            <rect x="38" y="43" width="24" height="14" />
+            <line x1="50" y1="34" x2="50" y2="57" strokeWidth="1.4" />
+            <line x1="26" y1="31" x2="33" y2="35" strokeWidth="1.5" />
+            <line x1="74" y1="31" x2="67" y2="35" strokeWidth="1.5" />
+            <line x1="24" y1="41" x2="32" y2="42" strokeWidth="1.5" />
+            <line x1="76" y1="41" x2="68" y2="42" strokeWidth="1.5" />
+            <line x1="18" y1="57" x2="82" y2="57" />
+          </g>
+        );
       case 'stamp-chc':
       default:
         // Christchurch cathedral spire & Canterbury plains compass

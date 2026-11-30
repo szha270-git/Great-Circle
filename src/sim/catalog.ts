@@ -16,9 +16,25 @@ import type {
 } from '../types/game';
 
 export const AIRPORTS: AirportSpec[] = airportsData as AirportSpec[];
-export const ANZ_AIRPORTS: AirportSpec[] = AIRPORTS.filter((a) => !a.isApacGateway);
-export const APAC_AIRPORTS: AirportSpec[] = AIRPORTS.filter((a) => Boolean(a.isApacGateway));
+export const ANZ_AIRPORTS: AirportSpec[] = AIRPORTS.filter(
+  (a) => !a.isApacGateway && !a.isGlobalGateway
+);
+export const APAC_AIRPORTS: AirportSpec[] = AIRPORTS.filter((a) =>
+  Boolean(a.isApacGateway)
+);
+export const GLOBAL_AIRPORTS: AirportSpec[] = AIRPORTS.filter((a) =>
+  Boolean(a.isGlobalGateway)
+);
 export const APAC_GATEWAY_CODES = new Set<string>(APAC_AIRPORTS.map((a) => a.code));
+export const GLOBAL_GATEWAY_CODES = new Set<string>(
+  GLOBAL_AIRPORTS.map((a) => a.code)
+);
+export const LONG_HAUL_WIDEBODY_CODES = new Set<string>([
+  'A330-900neo',
+  'B787-9',
+  'A350-900',
+  'A380-800',
+]);
 
 export const AIRCRAFT_CATALOG: AircraftSpec[] = aircraftData as AircraftSpec[];
 export const HAZARDS_CATALOG: HazardsCatalog =
@@ -43,6 +59,13 @@ export const COUNTRY_LABELS: Record<CountryCode, string> = {
   TW: 'TAIWAN',
   HK: 'HONG KONG',
   JP: 'JAPAN',
+  AE: 'UNITED ARAB EMIRATES',
+  QA: 'QATAR',
+  GB: 'UNITED KINGDOM',
+  FR: 'FRANCE',
+  DE: 'GERMANY',
+  US: 'UNITED STATES',
+  CA: 'CANADA',
 };
 
 export const MONTH_NAMES = [
@@ -217,7 +240,9 @@ export function getAircraftFuelWeight(spec: AircraftSpec): number {
  */
 export function isRegionalStarterHub(airportCode: string): boolean {
   const spec = AIRPORTS_BY_CODE[airportCode];
-  return Boolean(spec && !spec.isApacGateway && spec.basePopulation < 600_000);
+  return Boolean(
+    spec && !spec.isApacGateway && !spec.isGlobalGateway && spec.basePopulation < 600_000
+  );
 }
 
 export function getBitreBaseline(routeId: string): {
@@ -406,6 +431,20 @@ export const CODESHARE_PARTNERS: CodesharePartnerSpec[] = [
     minReputation: 70,
     suspendReputation: 50,
     accentColor: '#C4422D',
+    blockedByNorthernOverflight: true,
+  },
+  {
+    id: 'partner-lhr',
+    name: 'Albion Air',
+    code: 'AB',
+    hubCode: 'LHR',
+    tagline: 'Heathrow UK, European short-haul & transatlantic connecting feed.',
+    monthlyFee: 360_000,
+    feedBonusPct: 17,
+    minReputation: 70,
+    suspendReputation: 50,
+    accentColor: '#2B4C7E',
+    blockedByNorthernOverflight: true,
   },
 ];
 

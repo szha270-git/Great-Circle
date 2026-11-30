@@ -1,18 +1,25 @@
 import { useEffect, useRef } from 'react';
-import { ALL_COASTLINES, ANZ_COASTLINES } from '../data/coastlines';
+import {
+  ALL_COASTLINES,
+  ANZ_COASTLINES,
+  GLOBAL_COASTLINES,
+  NORTHERN_AIRSPACE_POLYGON,
+} from '../data/coastlines';
 import {
   AIRCRAFT_BY_CODE,
   AIRPORTS,
   AIRPORTS_BY_CODE,
   APAC_GATEWAY_CODES,
+  GLOBAL_GATEWAY_CODES,
 } from '../sim/catalog';
 import {
   createMapTransform,
   distanceToPolyline,
-  interpolateGreatCircle,
+  interpolateRoutePath,
   project,
   sampleGreatCircleScreen,
   sampleRangeRingScreen,
+  sampleRoutePathScreen,
 } from '../sim/geo';
 import type { MapTransform } from '../sim/geo';
 import {
@@ -20,6 +27,7 @@ import {
   checkAircraftRouteCompatibility,
   checkAircraftRouteConnectivity,
   computeRenderedAircraftSnapshots,
+  computeRouteAirspaceDistance,
   getAircraftUtilisation,
   getMaxAdditionalRoundTrips,
   routeKey,
@@ -313,46 +321,86 @@ export function MapCanvas({
       ctx.font = '500 9.5px "IBM Plex Mono", monospace';
       ctx.fillStyle = 'rgba(30, 34, 38, 0.25)';
 
-      const lonStart = curViewMode === 'apac' ? 100 : 115;
-      const lonStep = curViewMode === 'apac' ? 20 : 10;
-      const topLat = curViewMode === 'apac' ? 45 : -9;
+      if (curViewMode === 'global') {
+        const globalLons = [0, 30, 60, 90, 120, 150, 180, -150, -120, -90, -60];
+        for (const lon of globalLons) {
+          const [x1, y1] = project(lon, 74, t);
+          const [x2, y2] = project(lon, -51, t);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
 
-      for (let lon = lonStart; lon <= 180; lon += lonStep) {
-        const [x1, y1] = project(lon, topLat, t);
-        const [x2, y2] = project(lon, -49, t);
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
+          if (x1 > 22 && x1 < width - 36) {
+            const lonLabel =
+              lon === 0
+                ? '0°'
+                : lon === 180
+                ? '180°'
+                : lon > 0
+                ? `${lon}°E`
+                : `${Math.abs(lon)}°W`;
+            ctx.fillText(lonLabel, x1 + 3, height - 10);
+          }
+        }
 
-        if (x1 > 28 && x1 < width - 40) {
-          ctx.fillText(`${lon}°E`, x1 + 4, height - 10);
+        const globalLats = [60, 30, 0, -30];
+        for (const lat of globalLats) {
+          const [x1, y1] = project(-25, lat, t);
+          const [x2, y2] = project(-55, lat, t);
+          ctx.beginPath();
+          ctx.moveTo(Math.min(x1, 0), y1);
+          ctx.lineTo(Math.max(x2, width), y2);
+          ctx.stroke();
+
+          if (y1 > 74 && y1 < height - 24) {
+            const latLabel =
+              lat === 0 ? 'EQUATOR' : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
+            ctx.fillText(latLabel, 10, y1 - 4);
+          }
+        }
+      } else {
+        const lonStart = curViewMode === 'apac' ? 100 : 115;
+        const lonStep = curViewMode === 'apac' ? 20 : 10;
+        const topLat = curViewMode === 'apac' ? 45 : -9;
+
+        for (let lon = lonStart; lon <= 180; lon += lonStep) {
+          const [x1, y1] = project(lon, topLat, t);
+          const [x2, y2] = project(lon, -49, t);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          if (x1 > 28 && x1 < width - 40) {
+            ctx.fillText(`${lon}°E`, x1 + 4, height - 10);
+          }
+        }
+
+        const latList =
+          curViewMode === 'apac'
+            ? [40, 20, 0, -20, -40]
+            : [-15, -25, -35, -45];
+        for (const lat of latList) {
+          const [x1, y1] = project(curViewMode === 'apac' ? 96 : 110, lat, t);
+          const [x2, y2] = project(184, lat, t);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          if (y1 > 74 && y1 < height - 24) {
+            const latLabel =
+              lat === 0 ? 'EQUATOR' : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
+            ctx.fillText(latLabel, 10, y1 - 4);
+          }
         }
       }
 
-      const latList =
-        curViewMode === 'apac'
-          ? [40, 20, 0, -20, -40]
-          : [-15, -25, -35, -45];
-      for (const lat of latList) {
-        const [x1, y1] = project(curViewMode === 'apac' ? 96 : 110, lat, t);
-        const [x2, y2] = project(184, lat, t);
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-
-        if (y1 > 74 && y1 < height - 24) {
-          const latLabel =
-            lat === 0 ? 'EQUATOR' : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
-          ctx.fillText(latLabel, 10, y1 - 4);
-        }
-      }
-
-      // Tropic of Capricorn reference dash (ANZ) or Equator accent (APAC)
-      const refLineLat = curViewMode === 'apac' ? 0 : -23.436;
+      // Tropic of Capricorn reference dash (ANZ) or Equator accent (APAC/GLOBAL)
+      const refLineLat = curViewMode === 'anz' ? -23.436 : 0;
       const refLineLabel =
-        curViewMode === 'apac' ? 'EQUATOR · 0°' : 'TROPIC OF CAPRICORN';
+        curViewMode === 'anz' ? 'TROPIC OF CAPRICORN' : 'EQUATOR · 0°';
       const [, refY] = project(130, refLineLat, t);
       if (refY > 70 && refY < height - 24) {
         ctx.setLineDash([4, 6]);
@@ -363,20 +411,30 @@ export function MapCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = 'rgba(30, 34, 38, 0.22)';
-        ctx.fillText(refLineLabel, width - (curViewMode === 'apac' ? 100 : 150), refY - 4);
+        ctx.fillText(refLineLabel, width - (curViewMode === 'anz' ? 150 : 100), refY - 4);
       }
       ctx.restore();
 
       // 3. Cartographic Ocean Typography
       ctx.save();
       ctx.font =
-        curViewMode === 'apac'
+        curViewMode === 'global'
+          ? '500 8.5px "IBM Plex Mono", monospace'
+          : curViewMode === 'apac'
           ? '500 9.5px "IBM Plex Mono", monospace'
           : '500 11px "IBM Plex Mono", monospace';
       ctx.fillStyle = COLORS.seaLabel;
       ctx.textAlign = 'center';
       const seaLabels: [string, number, number][] =
-        curViewMode === 'apac'
+        curViewMode === 'global'
+          ? [
+              ['INDIAN OCEAN', 76.0, -24.0],
+              ['NORTH PACIFIC', -168.0, 22.0],
+              ['SOUTH PACIFIC', -152.0, -26.0],
+              ['NORTH ATLANTIC', -42.0, 29.0],
+              ['TASMAN SEA', 161.2, -37.5],
+            ]
+          : curViewMode === 'apac'
           ? [
               ['TASMAN SEA', 161.2, -37.2],
               ['CORAL SEA', 160.5, -18.5],
@@ -403,7 +461,13 @@ export function MapCanvas({
       ctx.lineCap = 'round';
 
       const coastlines =
-        curViewMode === 'apac' ? ALL_COASTLINES : ANZ_COASTLINES;
+        curViewMode === 'global'
+          ? GLOBAL_COASTLINES
+          : curViewMode === 'apac'
+          ? ALL_COASTLINES
+          : ANZ_COASTLINES;
+      const shadowDx = curViewMode === 'global' ? 1.5 : 2.8;
+      const shadowDy = curViewMode === 'global' ? 1.7 : 3.2;
 
       // Soft depth offset
       ctx.fillStyle = COLORS.landShadow;
@@ -411,8 +475,8 @@ export function MapCanvas({
         ctx.beginPath();
         poly.forEach(([lon, lat], idx) => {
           const [x, y] = project(lon, lat, t);
-          if (idx === 0) ctx.moveTo(x + 2.8, y + 3.2);
-          else ctx.lineTo(x + 2.8, y + 3.2);
+          if (idx === 0) ctx.moveTo(x + shadowDx, y + shadowDy);
+          else ctx.lineTo(x + shadowDx, y + shadowDy);
         });
         ctx.closePath();
         ctx.fill();
@@ -421,7 +485,7 @@ export function MapCanvas({
       // Crisp land fill & charcoal ink coastline
       ctx.fillStyle = COLORS.landFill;
       ctx.strokeStyle = COLORS.ink;
-      ctx.lineWidth = 1.35;
+      ctx.lineWidth = curViewMode === 'global' ? 1.0 : 1.35;
       for (const poly of coastlines) {
         ctx.beginPath();
         poly.forEach(([lon, lat], idx) => {
@@ -434,6 +498,83 @@ export function MapCanvas({
         ctx.stroke();
       }
       ctx.restore();
+
+      // 4b. Subtle Archival NOTAM Northern Airspace Restriction Zone (Russia) in GLOBAL view
+      if (curViewMode === 'global') {
+        ctx.save();
+        const isAvoiding = st.northernAirspacePolicy === 'avoid';
+        const notamPath = new Path2D();
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        NORTHERN_AIRSPACE_POLYGON.forEach(([lon, lat], idx) => {
+          const [x, y] = project(lon, lat, t);
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (idx === 0) notamPath.moveTo(x, y);
+          else notamPath.lineTo(x, y);
+        });
+        notamPath.closePath();
+
+        // Translucent NOTAM wash
+        ctx.fillStyle = isAvoiding
+          ? 'rgba(184, 50, 39, 0.085)'
+          : 'rgba(212, 138, 41, 0.085)';
+        ctx.fill(notamPath);
+
+        // Subtle diagonal NOTAM hatching clipped strictly inside polygon
+        ctx.save();
+        ctx.clip(notamPath);
+        ctx.strokeStyle = isAvoiding
+          ? 'rgba(184, 50, 39, 0.16)'
+          : 'rgba(181, 137, 58, 0.18)';
+        ctx.lineWidth = 1;
+        const hatchStep = 9;
+        const hSpan = maxY - minY;
+        ctx.beginPath();
+        for (let hx = minX - hSpan; hx < maxX + hSpan; hx += hatchStep) {
+          ctx.moveTo(hx, minY);
+          ctx.lineTo(hx + hSpan, maxY);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Dry dashed NOTAM perimeter around polygon only
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = isAvoiding
+          ? 'rgba(184, 50, 39, 0.48)'
+          : 'rgba(181, 137, 58, 0.55)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke(notamPath);
+        ctx.setLineDash([]);
+
+        // Dry technical NOTAM label
+        const [nlx, nly] = project(90, 62.5, t);
+        if (maxX - minX > 76) {
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '600 8px "IBM Plex Mono", monospace';
+          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = 'rgba(247, 244, 236, 0.9)';
+          const mainNotam = 'NORTHERN AIRSPACE RESTRICTION';
+          ctx.strokeText(mainNotam, nlx, nly);
+          ctx.fillStyle = isAvoiding
+            ? 'rgba(148, 40, 32, 0.78)'
+            : 'rgba(142, 92, 22, 0.85)';
+          ctx.fillText(mainNotam, nlx, nly);
+
+          const subNotam = isAvoiding
+            ? 'NOTAM · AVOID / DETOUR'
+            : 'OVERFLIGHT PERMITTED · WAR-RISK';
+          ctx.font = '500 7.2px "IBM Plex Mono", monospace';
+          ctx.strokeText(subNotam, nlx, nly + 10);
+          ctx.fillText(subNotam, nlx, nly + 10);
+        }
+        ctx.restore();
+      }
 
       // 5. Geodesic Range Rings (during route drag or when focusing an idle aircraft)
       const drawRangeRing = (
@@ -537,6 +678,21 @@ export function MapCanvas({
             const fromSpec = AIRPORTS_BY_CODE[rr.from];
             const toSpec = AIRPORTS_BY_CODE[rr.to];
             if (!fromSpec || !toSpec) continue;
+            if (
+              curViewMode === 'anz' &&
+              (fromSpec.isApacGateway ||
+                toSpec.isApacGateway ||
+                fromSpec.isGlobalGateway ||
+                toSpec.isGlobalGateway)
+            ) {
+              continue;
+            }
+            if (
+              curViewMode === 'apac' &&
+              (fromSpec.isGlobalGateway || toSpec.isGlobalGateway)
+            ) {
+              continue;
+            }
 
             const pts = sampleGreatCircleScreen(
               fromSpec.lat,
@@ -547,9 +703,9 @@ export function MapCanvas({
               32
             );
             ctx.save();
-            ctx.globalAlpha = 0.58;
+            ctx.globalAlpha = curViewMode === 'global' ? 0.5 : 0.58;
             ctx.strokeStyle = rival.color;
-            ctx.lineWidth = 1.7;
+            ctx.lineWidth = curViewMode === 'global' ? 1.35 : 1.7;
             ctx.setLineDash([4, 5]);
             ctx.beginPath();
             pts.forEach(([x, y], idx) => {
@@ -563,28 +719,34 @@ export function MapCanvas({
         }
       }
 
-      // 6. Active Great-Circle Routes
+      // 6. Active Great-Circle (or Northern-Airspace Detoured) Routes
       for (const route of st.routes) {
         const fromSpec = AIRPORTS_BY_CODE[route.from];
         const toSpec = AIRPORTS_BY_CODE[route.to];
         if (!fromSpec || !toSpec) continue;
 
-        const pts = sampleGreatCircleScreen(
+        const useDetour = Boolean(
+          route.crossesNorthernAirspace && st.northernAirspacePolicy === 'avoid'
+        );
+        const pts = sampleRoutePathScreen(
           fromSpec.lat,
           fromSpec.lon,
           toSpec.lat,
           toSpec.lon,
           t,
-          40
+          useDetour,
+          44
         );
 
         const isSelected = sel?.type === 'route' && sel.id === route.id;
         const isHovered = hoverRt === route.id;
         const isAogHalted = route.aogAircraftCount > 0 && route.activeAircraftCount === 0;
+        const isNotamPaused = Boolean(route.pausedByNotam);
         const isUnassigned = route.aircraftIds.length === 0;
         const isStrained =
           !isUnassigned &&
           !isAogHalted &&
+          !isNotamPaused &&
           route.unservedPassengers > 25 &&
           route.loadFactor >= 0.94;
 
@@ -602,7 +764,11 @@ export function MapCanvas({
           ctx.stroke();
         }
 
-        if (isAogHalted) {
+        if (isNotamPaused) {
+          ctx.setLineDash([4, 5]);
+          ctx.strokeStyle = COLORS.amber;
+          ctx.lineWidth = isSelected ? 2.6 : 1.9;
+        } else if (isAogHalted) {
           ctx.setLineDash([5, 5]);
           ctx.strokeStyle = COLORS.crimson;
           ctx.lineWidth = isSelected ? 2.8 : 2.1;
@@ -612,7 +778,9 @@ export function MapCanvas({
           ctx.lineWidth = isSelected ? 2.4 : 1.7;
         } else {
           ctx.setLineDash([]);
-          const baseWidth = 1.9 + Math.min(2.1, route.dailySeats / 650);
+          const baseWidth =
+            (curViewMode === 'global' ? 1.55 : 1.9) +
+            Math.min(2.0, route.dailySeats / 650);
           ctx.lineWidth = isSelected ? baseWidth + 1.1 : isHovered ? baseWidth + 0.6 : baseWidth;
           ctx.strokeStyle = isSelected
             ? COLORS.ink
@@ -623,25 +791,41 @@ export function MapCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Midpoint label pill on selected, hovered, or AOG-halted route
-        if (isSelected || isHovered || isAogHalted) {
+        // Midpoint label pill on selected, hovered, NOTAM-paused, or AOG-halted route
+        if (isSelected || isHovered || isAogHalted || isNotamPaused) {
           const mid = pts[Math.floor(pts.length / 2)];
-          const tag = isAogHalted
+          const effKm = route.effectiveDistanceKm ?? route.distanceKm;
+          const detourSuffix =
+            (route.detourPct ?? 0) > 0
+              ? ` · DETOUR +${route.detourPct}%`
+              : (route.notamDetourPct ?? 0) > 0
+              ? ` · NOTAM +${route.notamDetourPct}%`
+              : '';
+          const tag = isNotamPaused
+            ? `${route.from} ⇄ ${route.to} · NOTAM PAUSED`
+            : isAogHalted
             ? `${route.from} ⇄ ${route.to} · AOG HALTED`
-            : `${route.from} ⇄ ${route.to} · ${route.distanceKm.toLocaleString()} km`;
+            : `${route.from} ⇄ ${route.to} · ${effKm.toLocaleString()} km${detourSuffix}`;
           ctx.font = '600 10.5px "IBM Plex Mono", monospace';
           const tw = ctx.measureText(tag).width;
           drawRoundedRect(ctx, mid[0] - tw / 2 - 7, mid[1] - 11, tw + 14, 21, 5);
-          ctx.fillStyle = isAogHalted
+          ctx.fillStyle = isNotamPaused
+            ? COLORS.amber
+            : isAogHalted
             ? COLORS.crimson
             : isSelected
             ? COLORS.ink
             : COLORS.paperBg;
           ctx.fill();
-          ctx.strokeStyle = isAogHalted ? COLORS.crimson : COLORS.ink;
+          ctx.strokeStyle = isNotamPaused
+            ? COLORS.amber
+            : isAogHalted
+            ? COLORS.crimson
+            : COLORS.ink;
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = isAogHalted || isSelected ? COLORS.paperBg : COLORS.ink;
+          ctx.fillStyle =
+            isNotamPaused || isAogHalted || isSelected ? COLORS.paperBg : COLORS.ink;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(tag, mid[0], mid[1]);
@@ -651,11 +835,21 @@ export function MapCanvas({
       }
 
       // 6b. Fifth-Freedom One-Stop Tag Route Overlays & Stopover Dots
+      const routeByIdForTags = Object.fromEntries(st.routes.map((r) => [r.id, r]));
       for (const ts of st.tagServices) {
         const originSpec = AIRPORTS_BY_CODE[ts.originCode];
         const stopSpec = AIRPORTS_BY_CODE[ts.stopoverCode];
         const gwSpec = AIRPORTS_BY_CODE[ts.gatewayCode];
         if (!originSpec || !stopSpec || !gwSpec) continue;
+
+        const leg1Route = routeByIdForTags[ts.leg1RouteId];
+        const leg2Route = routeByIdForTags[ts.leg2RouteId];
+        const detour1 = Boolean(
+          leg1Route?.crossesNorthernAirspace && st.northernAirspacePolicy === 'avoid'
+        );
+        const detour2 = Boolean(
+          leg2Route?.crossesNorthernAirspace && st.northernAirspacePolicy === 'avoid'
+        );
 
         const legSelected =
           sel?.type === 'route' &&
@@ -663,20 +857,22 @@ export function MapCanvas({
         const legHovered =
           hoverRt === ts.leg1RouteId || hoverRt === ts.leg2RouteId;
 
-        const pts1 = sampleGreatCircleScreen(
+        const pts1 = sampleRoutePathScreen(
           originSpec.lat,
           originSpec.lon,
           stopSpec.lat,
           stopSpec.lon,
           t,
+          detour1,
           36
         );
-        const pts2 = sampleGreatCircleScreen(
+        const pts2 = sampleRoutePathScreen(
           stopSpec.lat,
           stopSpec.lon,
           gwSpec.lat,
           gwSpec.lon,
           t,
+          detour2,
           36
         );
 
@@ -687,7 +883,7 @@ export function MapCanvas({
           : legHovered
           ? 'rgba(181, 137, 58, 0.92)'
           : 'rgba(181, 137, 58, 0.68)';
-        ctx.lineWidth = legSelected ? 5.6 : 4.2;
+        ctx.lineWidth = legSelected ? 5.2 : 3.9;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
@@ -753,13 +949,24 @@ export function MapCanvas({
 
           ctx.save();
           if (targetSpec) {
-            const pts = sampleGreatCircleScreen(
+            const previewAirspace = computeRouteAirspaceDistance(
+              originSpec,
+              targetSpec,
+              st.northernAirspacePolicy,
+              st.globalModifiers
+            );
+            const previewDetour = Boolean(
+              previewAirspace.crossesNorthernAirspace &&
+                st.northernAirspacePolicy === 'avoid'
+            );
+            const pts = sampleRoutePathScreen(
               originSpec.lat,
               originSpec.lon,
               targetSpec.lat,
               targetSpec.lon,
               t,
-              36
+              previewDetour,
+              40
             );
             ctx.strokeStyle = COLORS.terracotta;
             ctx.lineWidth = 2.4;
@@ -792,7 +999,8 @@ export function MapCanvas({
               id: draftId,
               from: originSpec.code,
               to: targetSpec.code,
-              distanceKm: od.distanceKm,
+              distanceKm: previewAirspace.distanceKm,
+              effectiveDistanceKm: previewAirspace.effectiveDistanceKm,
               serviceTier: draftTier as 'full-service' | 'low-cost',
             };
             const availCompat = st.fleet
@@ -804,7 +1012,7 @@ export function MapCanvas({
                     acSpec,
                     originSpec,
                     targetSpec,
-                    od.distanceKm
+                    previewAirspace.effectiveDistanceKm
                   ).compatible
                 ) {
                   return false;
@@ -827,7 +1035,11 @@ export function MapCanvas({
                 );
               });
 
-            const line1 = `${originSpec.code} → ${targetSpec.code} · ${od.distanceKm.toLocaleString()} km`;
+            const detourLabel =
+              previewAirspace.detourPct > 0
+                ? ` (${previewAirspace.effectiveDistanceKm.toLocaleString()} km detour)`
+                : '';
+            const line1 = `${originSpec.code} → ${targetSpec.code} · ${od.distanceKm.toLocaleString()} km${detourLabel}`;
             const line2 = `Est. ${od.demand} pax/day${
               od.seasonMultiplier > 1.05
                 ? ` (+${Math.round((od.seasonMultiplier - 1) * 100)}% season)`
@@ -893,7 +1105,12 @@ export function MapCanvas({
       const pulsePhase = (Math.sin(ts / 260) + 1) / 2;
 
       for (const spec of AIRPORTS) {
-        if (curViewMode === 'anz' && spec.isApacGateway) continue;
+        if (curViewMode === 'anz' && (spec.isApacGateway || spec.isGlobalGateway)) {
+          continue;
+        }
+        if (curViewMode === 'apac' && spec.isGlobalGateway) {
+          continue;
+        }
 
         const ap = st.airports[spec.code];
         const [x, y] = project(spec.lon, spec.lat, t);
@@ -904,8 +1121,11 @@ export function MapCanvas({
         const isSnapTarget = drag.mode === 'route' && drag.snapTargetCode === spec.code;
         const isHub = ap?.isHub ?? false;
         const isConnected = ap?.isConnected ?? false;
-        const isGateway = Boolean(spec.isApacGateway);
-        const isLockedGateway = isGateway && !st.apacUnlocked;
+        const isApacGw = Boolean(spec.isApacGateway);
+        const isGlobalGw = Boolean(spec.isGlobalGateway);
+        const isGateway = isApacGw || isGlobalGw;
+        const isLockedGateway =
+          (isApacGw && !st.apacUnlocked) || (isGlobalGw && !st.globalUnlocked);
         const slotOverflow = ap ? ap.usedSlots > ap.gateSlots : false;
         const pressure = ap?.pressure ?? 0;
 
@@ -916,17 +1136,30 @@ export function MapCanvas({
 
         // Mini Metro Overcrowding Ring around connected airports
         if (isConnected && ap) {
-          const ringR = isHub ? 15 : isGateway ? 13 : 12;
+          const ringR =
+            curViewMode === 'global' && zoomRef.current < 1.3
+              ? isHub
+                ? 11
+                : isGateway
+                ? 10.5
+                : 9
+              : isHub
+              ? 15
+              : isGateway
+              ? 13
+              : 12;
 
           // Subtle capacity frame
           ctx.beginPath();
           ctx.arc(x, y, ringR, 0, Math.PI * 2);
           ctx.strokeStyle = 'rgba(30, 34, 38, 0.11)';
-          ctx.lineWidth = 2.6;
+          ctx.lineWidth = curViewMode === 'global' ? 2.0 : 2.6;
           ctx.stroke();
 
           if (pressure > 0.04 || slotOverflow) {
-            const fillFrac = slotOverflow ? Math.max(0.85, Math.min(1, pressure)) : Math.min(1, pressure);
+            const fillFrac = slotOverflow
+              ? Math.max(0.85, Math.min(1, pressure))
+              : Math.min(1, pressure);
             const ringColor =
               pressure >= 0.8 || slotOverflow
                 ? COLORS.crimson
@@ -952,7 +1185,7 @@ export function MapCanvas({
               -Math.PI / 2 + fillFrac * Math.PI * 2
             );
             ctx.strokeStyle = ringColor;
-            ctx.lineWidth = 3.1;
+            ctx.lineWidth = curViewMode === 'global' ? 2.4 : 3.1;
             ctx.lineCap = 'round';
             ctx.stroke();
           }
@@ -963,7 +1196,6 @@ export function MapCanvas({
             const timerFrac = Math.min(1, ap.overflowTimer / 100);
             const isCritical = ap.overflowTimer >= 70;
 
-            // Gentle outer warning pulse above 70%
             if (isCritical) {
               ctx.beginPath();
               ctx.arc(x, y, countR + 2.5 + pulsePhase * 5.5, 0, Math.PI * 2);
@@ -972,14 +1204,12 @@ export function MapCanvas({
               ctx.stroke();
             }
 
-            // Crisp backing track for contrast on archival paper
             ctx.beginPath();
             ctx.arc(x, y, countR, 0, Math.PI * 2);
             ctx.strokeStyle = 'rgba(184, 50, 39, 0.22)';
             ctx.lineWidth = 4.0;
             ctx.stroke();
 
-            // High-contrast crimson radial countdown arc
             ctx.beginPath();
             ctx.arc(
               x,
@@ -1005,86 +1235,119 @@ export function MapCanvas({
         }
 
         // Airport Node Geometry
+        const globalCompact = curViewMode === 'global' && zoomRef.current < 1.35;
         if (isHub) {
           // Iconic double-ring Hub station
           ctx.beginPath();
-          ctx.arc(x, y, curViewMode === 'apac' && zoomRef.current < 1.25 ? 7.4 : 8.8, 0, Math.PI * 2);
+          ctx.arc(
+            x,
+            y,
+            globalCompact
+              ? 6.0
+              : curViewMode === 'apac' && zoomRef.current < 1.25
+              ? 7.4
+              : 8.8,
+            0,
+            Math.PI * 2
+          );
           ctx.fillStyle = COLORS.paperBg;
           ctx.fill();
           ctx.strokeStyle = COLORS.ink;
-          ctx.lineWidth = 2.3;
+          ctx.lineWidth = globalCompact ? 1.9 : 2.3;
           ctx.stroke();
 
           ctx.beginPath();
-          ctx.arc(x, y, curViewMode === 'apac' && zoomRef.current < 1.25 ? 3.8 : 4.4, 0, Math.PI * 2);
+          ctx.arc(
+            x,
+            y,
+            globalCompact
+              ? 3.1
+              : curViewMode === 'apac' && zoomRef.current < 1.25
+              ? 3.8
+              : 4.4,
+            0,
+            Math.PI * 2
+          );
           ctx.fillStyle = ap.isPrimaryHub ? COLORS.teal : COLORS.brass;
           ctx.fill();
         } else if (isGateway) {
-          // Distinct brass-accented APAC international gateway ring
+          // Distinct gateway ring: brass for APAC, deep teal-navy for Global intercontinental gateways
+          const gwAccent = isGlobalGw ? '#1F4970' : COLORS.brass;
           ctx.beginPath();
-          ctx.arc(x, y, 7.6, 0, Math.PI * 2);
+          ctx.arc(x, y, globalCompact ? 6.0 : 7.6, 0, Math.PI * 2);
           ctx.fillStyle = isConnected ? COLORS.ink : COLORS.paperBg;
           ctx.fill();
           if (isLockedGateway) {
             ctx.setLineDash([2.5, 2.5]);
           }
-          ctx.strokeStyle = isLockedGateway ? COLORS.slate : COLORS.brass;
-          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = isLockedGateway ? COLORS.slate : gwAccent;
+          ctx.lineWidth = globalCompact ? 1.9 : 2.2;
           ctx.stroke();
           ctx.setLineDash([]);
 
           ctx.beginPath();
-          ctx.arc(x, y, 2.8, 0, Math.PI * 2);
-          ctx.fillStyle = isConnected
-            ? COLORS.brass
-            : isLockedGateway
-            ? COLORS.slate
-            : COLORS.brass;
+          ctx.arc(x, y, globalCompact ? 2.2 : 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = isLockedGateway ? COLORS.slate : gwAccent;
           ctx.fill();
         } else if (isConnected) {
           ctx.beginPath();
-          ctx.arc(x, y, 6.2, 0, Math.PI * 2);
+          ctx.arc(x, y, globalCompact ? 4.4 : 6.2, 0, Math.PI * 2);
           ctx.fillStyle = COLORS.ink;
           ctx.fill();
 
           ctx.beginPath();
-          ctx.arc(x, y, 2.3, 0, Math.PI * 2);
+          ctx.arc(x, y, globalCompact ? 1.7 : 2.3, 0, Math.PI * 2);
           ctx.fillStyle = COLORS.paperBg;
           ctx.fill();
         } else {
           ctx.beginPath();
-          ctx.arc(x, y, curViewMode === 'apac' && zoomRef.current < 1.25 ? 4.2 : 5.2, 0, Math.PI * 2);
+          ctx.arc(
+            x,
+            y,
+            globalCompact
+              ? 3.0
+              : curViewMode === 'apac' && zoomRef.current < 1.25
+              ? 4.2
+              : 5.2,
+            0,
+            Math.PI * 2
+          );
           ctx.fillStyle = COLORS.paperBg;
           ctx.fill();
           ctx.strokeStyle = isHovered ? COLORS.ink : 'rgba(30, 34, 38, 0.72)';
-          ctx.lineWidth = 1.8;
+          ctx.lineWidth = globalCompact ? 1.3 : 1.8;
           ctx.stroke();
         }
 
-        // Crisp Archival City & IATA Label (compact density in zoomed-out APAC view to avoid mobile overlap)
-        const compactApacMinor =
-          curViewMode === 'apac' &&
-          zoomRef.current < 1.35 &&
+        // Crisp Archival City & IATA Label (compact density in zoomed-out APAC/GLOBAL views to avoid overlap)
+        const compactMinor =
+          ((curViewMode === 'apac' && zoomRef.current < 1.35) ||
+            (curViewMode === 'global' && zoomRef.current < 1.6)) &&
           !isGateway &&
           !isHub &&
-          !isConnected &&
           !isHovered &&
-          !isSelected;
+          !isSelected &&
+          (curViewMode === 'global' || !isConnected);
 
-        if (!compactApacMinor) {
+        if (!compactMinor) {
           const [ox, oy] = spec.labelOffset;
+          const labelScale = curViewMode === 'global' && zoomRef.current < 1.4 ? 0.85 : 1;
           const alignRight = ox < 0;
-          const lx = x + ox;
-          const ly = y + oy;
+          const lx = x + ox * labelScale;
+          const ly = y + oy * labelScale;
 
           ctx.textAlign = alignRight ? 'right' : ox === 0 ? 'center' : 'left';
           ctx.textBaseline = 'middle';
 
           ctx.font =
-            isHub || isGateway
+            curViewMode === 'global' && zoomRef.current < 1.4
+              ? isHub || isGateway
+                ? '700 9.5px "IBM Plex Mono", monospace'
+                : '600 8.5px "IBM Plex Mono", monospace'
+              : isHub || isGateway
               ? '700 11px "IBM Plex Mono", monospace'
               : '600 10px "IBM Plex Mono", monospace';
-          ctx.lineWidth = 3.2;
+          ctx.lineWidth = 3.0;
           ctx.strokeStyle = COLORS.paperBg;
           const codeLabel = isLockedGateway ? `${spec.code} 🔒` : spec.code;
           ctx.strokeText(codeLabel, lx, ly);
@@ -1097,22 +1360,22 @@ export function MapCanvas({
 
           const showCityName =
             curViewMode === 'anz' ||
-            isGateway ||
-            isHub ||
             isHovered ||
             isSelected ||
-            zoomRef.current >= 1.35;
+            zoomRef.current >= 1.4 ||
+            (curViewMode === 'apac' && (isGateway || isHub)) ||
+            (curViewMode === 'global' && width > 768 && isGlobalGw);
 
           if (showCityName) {
-            ctx.font = '500 9.2px "DM Sans", sans-serif';
-            ctx.lineWidth = 2.8;
+            ctx.font = '500 9px "DM Sans", sans-serif';
+            ctx.lineWidth = 2.6;
             ctx.strokeStyle = COLORS.paperBg;
-            ctx.strokeText(spec.name, lx, ly + 11);
+            ctx.strokeText(spec.name, lx, ly + 10.5);
             ctx.fillStyle =
               isConnected || isHovered || isGateway
                 ? COLORS.inkMuted
                 : 'rgba(88, 96, 104, 0.72)';
-            ctx.fillText(spec.name, lx, ly + 11);
+            ctx.fillText(spec.name, lx, ly + 10.5);
           }
         }
 
@@ -1129,6 +1392,10 @@ export function MapCanvas({
 
       for (const snap of aircraftSnapshots) {
         const activeRoute = routeById[snap.routeId];
+        const useDetour = Boolean(
+          activeRoute?.crossesNorthernAirspace &&
+            st.northernAirspacePolicy === 'avoid'
+        );
         const isRouteSelected = sel?.type === 'route' && sel.id === snap.routeId;
         const isStrained =
           Boolean(activeRoute) &&
@@ -1141,26 +1408,29 @@ export function MapCanvas({
             : isStrained
             ? '#983920'
             : COLORS.ink;
+        const viewPlaneScale = curViewMode === 'global' ? 0.82 : 1.0;
 
         if (snap.phase === 'flight') {
           const fromSpec = AIRPORTS_BY_CODE[snap.fromCode];
           const toSpec = AIRPORTS_BY_CODE[snap.toCode];
           if (!fromSpec || !toSpec) continue;
 
-          // Keep smoothly clear of airport node centers while tracing the exact directional leg
+          // Keep smoothly clear of airport node centers while tracing the exact directional (or detoured) leg
           const clampedFrac = 0.05 + snap.progress * 0.9;
-          const [lon1, lat1] = interpolateGreatCircle(
+          const [lon1, lat1] = interpolateRoutePath(
             fromSpec.lat,
             fromSpec.lon,
             toSpec.lat,
             toSpec.lon,
+            useDetour,
             clampedFrac
           );
-          const [lon2, lat2] = interpolateGreatCircle(
+          const [lon2, lat2] = interpolateRoutePath(
             fromSpec.lat,
             fromSpec.lon,
             toSpec.lat,
             toSpec.lon,
+            useDetour,
             Math.min(1, clampedFrac + 0.014)
           );
 
@@ -1174,7 +1444,7 @@ export function MapCanvas({
             py,
             heading,
             snap.category,
-            snap.silhouetteScale,
+            snap.silhouetteScale * viewPlaneScale,
             planeFill
           );
 
@@ -1191,24 +1461,24 @@ export function MapCanvas({
           if (!apSpec || !nextSpec) continue;
 
           const [ax, ay] = project(apSpec.lon, apSpec.lat, t);
-          const [nLon, nLat] = interpolateGreatCircle(
+          const [nLon, nLat] = interpolateRoutePath(
             apSpec.lat,
             apSpec.lon,
             nextSpec.lat,
             nextSpec.lon,
+            useDetour,
             0.06
           );
           const [nx, ny] = project(nLon, nLat, t);
           const heading = Math.atan2(ny - ay, nx - ax);
 
-          const parkDist = 10.5;
+          const parkDist = curViewMode === 'global' ? 8.5 : 10.5;
           const px = ax + Math.cos(heading) * parkDist;
           const py = ay + Math.sin(heading) * parkDist;
 
           ctx.save();
-          // Subtle turnaround pulse ring
           ctx.beginPath();
-          ctx.arc(px, py, 6.2 + pulsePhase * 2.8, 0, Math.PI * 2);
+          ctx.arc(px, py, 5.5 + pulsePhase * 2.4, 0, Math.PI * 2);
           ctx.strokeStyle =
             focusedAcId === snap.aircraftId || isRouteSelected
               ? `rgba(196, 83, 53, ${(1 - pulsePhase) * 0.55})`
@@ -1223,7 +1493,7 @@ export function MapCanvas({
             py,
             heading,
             snap.category,
-            snap.silhouetteScale * 0.86,
+            snap.silhouetteScale * 0.86 * viewPlaneScale,
             planeFill
           );
           ctx.restore();
@@ -1242,9 +1512,9 @@ export function MapCanvas({
         canvas.dataset.renderedAircraftCount = renderedCountStr;
       }
 
-      // 8c. Edge-of-Map Directional Markers for active APAC flights when viewing ANZ
+      // 8c. Edge-of-Map Directional Markers for off-screen APAC/Global flights when viewing ANZ or APAC
       const edgeHits: EdgeMarkerHitBox[] = [];
-      if (curViewMode === 'anz') {
+      if (curViewMode === 'anz' || curViewMode === 'apac') {
         const marginLeft = 48;
         const marginRight = width - 48;
         const marginTop = 94;
@@ -1256,30 +1526,34 @@ export function MapCanvas({
           py >= marginTop &&
           py <= marginBottom;
 
+        const isOffScopeGateway = (code: string) =>
+          curViewMode === 'anz'
+            ? APAC_GATEWAY_CODES.has(code) || GLOBAL_GATEWAY_CODES.has(code)
+            : GLOBAL_GATEWAY_CODES.has(code);
+
         for (const route of st.routes) {
-          const fromIsApac = APAC_GATEWAY_CODES.has(route.from);
-          const toIsApac = APAC_GATEWAY_CODES.has(route.to);
-          if (fromIsApac === toIsApac) continue;
+          const fromIsOff = isOffScopeGateway(route.from);
+          const toIsOff = isOffScopeGateway(route.to);
+          if (fromIsOff === toIsOff) continue;
 
-          const anzCode = fromIsApac ? route.to : route.from;
-          const apacCode = fromIsApac ? route.from : route.to;
-          const anzSpec = AIRPORTS_BY_CODE[anzCode];
-          const apacSpec = AIRPORTS_BY_CODE[apacCode];
-          if (!anzSpec || !apacSpec) continue;
+          const inCode = fromIsOff ? route.to : route.from;
+          const outCode = fromIsOff ? route.from : route.to;
+          const inSpec = AIRPORTS_BY_CODE[inCode];
+          const outSpec = AIRPORTS_BY_CODE[outCode];
+          if (!inSpec || !outSpec) continue;
 
-          const [gx, gy] = project(apacSpec.lon, apacSpec.lat, t);
+          const [gx, gy] = project(outSpec.lon, outSpec.lat, t);
           if (isInside(gx, gy)) continue;
 
           const pts = sampleGreatCircleScreen(
-            anzSpec.lat,
-            anzSpec.lon,
-            apacSpec.lat,
-            apacSpec.lon,
+            inSpec.lat,
+            inSpec.lon,
+            outSpec.lat,
+            outSpec.lon,
             t,
             40
           );
 
-          // Find first segment exiting the inner screen box
           let exitX = Math.max(marginLeft, Math.min(marginRight, gx));
           let exitY = Math.max(marginTop, Math.min(marginBottom, gy));
           let dirAngle = Math.atan2(gy - pts[0][1], gx - pts[0][0]);
@@ -1320,8 +1594,8 @@ export function MapCanvas({
               : dirAngle < 0.78
               ? '→'
               : '↘';
-          const hasFlyingPlane = route.activeAircraftCount > 0;
-          const label = `${arrowChar} ${apacCode}`;
+          const hasFlyingPlane = route.activeAircraftCount > 0 && !route.pausedByNotam;
+          const label = `${arrowChar} ${outCode}`;
 
           ctx.save();
           ctx.font = '700 10px "IBM Plex Mono", monospace';
@@ -1358,23 +1632,22 @@ export function MapCanvas({
             w: pw,
             h: ph,
             routeId: route.id,
-            gatewayCode: apacCode,
+            gatewayCode: outCode,
           });
         }
       }
       edgeHitsRef.current = edgeHits;
 
-      // 9. Minimalist Cartographic Compass & Scale Bar (Bottom-Right when no inspector, else subtle top-left below bar)
+      // 9. Minimalist Cartographic Compass & Scale Bar
       ctx.save();
       const compX = 36;
-      const compY = 98;
+      const compY = width <= 768 ? 114 : 98;
       ctx.strokeStyle = 'rgba(30, 34, 38, 0.35)';
       ctx.fillStyle = 'rgba(30, 34, 38, 0.45)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(compX, compY, 13, 0, Math.PI * 2);
       ctx.stroke();
-      // North arrow
       ctx.beginPath();
       ctx.moveTo(compX, compY - 10);
       ctx.lineTo(compX + 3, compY + 2);
@@ -1386,9 +1659,11 @@ export function MapCanvas({
       ctx.textAlign = 'center';
       ctx.fillText('N', compX, compY - 16);
 
-      // Scale bar (1,000 km in ANZ, 2,000 km in APAC)
-      const scaleKm = curViewMode === 'apac' ? 2000 : 1000;
-      const refScaleLat = curViewMode === 'apac' ? -8.0 : -30.5;
+      // Scale bar (1,000 km in ANZ, 2,000 km in APAC, 4,000 km in GLOBAL)
+      const scaleKm =
+        curViewMode === 'global' ? 4000 : curViewMode === 'apac' ? 2000 : 1000;
+      const refScaleLat =
+        curViewMode === 'global' ? 14.0 : curViewMode === 'apac' ? -8.0 : -30.5;
       const [sx1] = project(130, refScaleLat, t);
       const [sx2] = project(
         130 + scaleKm / (111.32 * Math.cos((refScaleLat * Math.PI) / 180)),
@@ -1397,7 +1672,7 @@ export function MapCanvas({
       );
       const barPx = Math.max(40, Math.min(180, sx2 - sx1));
       const scaleX = 66;
-      const scaleY = 102;
+      const scaleY = compY + 4;
       ctx.strokeStyle = 'rgba(30, 34, 38, 0.45)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -1461,12 +1736,17 @@ export function MapCanvas({
   ): string | null => {
     const t = transformRef.current;
     const curView = viewModeRef.current;
-    const unlocked = stateRef.current.apacUnlocked;
+    const apacUnlocked = stateRef.current.apacUnlocked;
+    const globalUnlocked = stateRef.current.globalUnlocked;
     let best: string | null = null;
     let bestDist = radius;
     for (const spec of AIRPORTS) {
-      if (curView === 'anz' && spec.isApacGateway) continue;
-      if (unlockedOnly && spec.isApacGateway && !unlocked) continue;
+      if (curView === 'anz' && (spec.isApacGateway || spec.isGlobalGateway)) {
+        continue;
+      }
+      if (curView === 'apac' && spec.isGlobalGateway) continue;
+      if (unlockedOnly && spec.isApacGateway && !apacUnlocked) continue;
+      if (unlockedOnly && spec.isGlobalGateway && !globalUnlocked) continue;
       const [ax, ay] = project(spec.lon, spec.lat, t);
       const d = Math.hypot(px - ax, py - ay);
       if (d < bestDist) {
@@ -1502,13 +1782,17 @@ export function MapCanvas({
 
   const findRouteAt = (px: number, py: number, radius = 11): string | null => {
     const t = transformRef.current;
+    const st = stateRef.current;
     let best: string | null = null;
     let bestDist = radius;
-    for (const route of stateRef.current.routes) {
+    for (const route of st.routes) {
       const a = AIRPORTS_BY_CODE[route.from];
       const b = AIRPORTS_BY_CODE[route.to];
       if (!a || !b) continue;
-      const pts = sampleGreatCircleScreen(a.lat, a.lon, b.lat, b.lon, t, 28);
+      const useDetour = Boolean(
+        route.crossesNorthernAirspace && st.northernAirspacePolicy === 'avoid'
+      );
+      const pts = sampleRoutePathScreen(a.lat, a.lon, b.lat, b.lon, t, useDetour, 28);
       const d = distanceToPolyline(px, py, pts);
       if (d < bestDist) {
         bestDist = d;
@@ -1547,10 +1831,13 @@ export function MapCanvas({
 
     if (activePointersRef.current.size > 2) return;
 
-    // Tapping an APAC edge-of-map directional marker switches to APAC view and inspects the route
+    // Tapping an APAC/Global edge-of-map directional marker switches to that view and inspects the route
     const edgeHit = findEdgeMarkerAt(x, y);
     if (edgeHit) {
-      onSwitchViewMode('apac');
+      const targetView: MapViewMode = GLOBAL_GATEWAY_CODES.has(edgeHit.gatewayCode)
+        ? 'global'
+        : 'apac';
+      onSwitchViewMode(targetView);
       onSelect({ type: 'route', id: edgeHit.routeId });
       return;
     }
@@ -1559,7 +1846,10 @@ export function MapCanvas({
     const airportCode = findAirportAt(x, y, isTouch ? 30 : 20);
     if (airportCode) {
       const apSpec = AIRPORTS_BY_CODE[airportCode];
-      if (apSpec?.isApacGateway && !stateRef.current.apacUnlocked) {
+      if (
+        (apSpec?.isApacGateway && !stateRef.current.apacUnlocked) ||
+        (apSpec?.isGlobalGateway && !stateRef.current.globalUnlocked)
+      ) {
         onSelect({ type: 'airport', code: airportCode });
         return;
       }

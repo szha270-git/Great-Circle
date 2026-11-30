@@ -172,6 +172,46 @@ export const CITY_STAMPS: CityStampSpec[] = [
     motif: 'South Pacific Palms',
     caption: 'Coral lagoon palms & Fiji island sun.',
   },
+  {
+    id: 'stamp-lhr',
+    code: 'LHR',
+    city: 'London Heathrow',
+    country: 'GB',
+    motif: 'Elizabeth Tower & Thames',
+    caption: 'Westminster clock spire & Kangaroo Route western terminus.',
+  },
+  {
+    id: 'stamp-dxb',
+    code: 'DXB',
+    city: 'Dubai',
+    country: 'AE',
+    motif: 'Burj Spire & Dunes',
+    caption: 'Soaring desert needle & Gulf crossroads skyline.',
+  },
+  {
+    id: 'stamp-doh',
+    code: 'DOH',
+    city: 'Doha',
+    country: 'QA',
+    motif: 'Arabian Dhow & Corniche',
+    caption: 'Traditional lateen dhow sail framed by West Bay towers.',
+  },
+  {
+    id: 'stamp-lax',
+    code: 'LAX',
+    city: 'Los Angeles',
+    country: 'US',
+    motif: 'Theme Arches & Palms',
+    caption: 'Mid-century parabolic jet-age arches & Pacific palms.',
+  },
+  {
+    id: 'stamp-jfk',
+    code: 'JFK',
+    city: 'New York JFK',
+    country: 'US',
+    motif: 'Liberty Torch & Spire',
+    caption: 'Art Deco Manhattan spire & Atlantic harbour beacon.',
+  },
 ];
 
 export const CITY_STAMPS_BY_ID: Record<string, CityStampSpec> =
@@ -587,7 +627,7 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
     id: 'alliance_partner',
     title: 'Alliance partner',
     description:
-      'Sign your first international codeshare partnership (Formosa Wings, Lion City Air, or Nihon Sky).',
+      'Sign your first international codeshare partnership (Formosa Wings, Lion City Air, Nihon Sky, or Albion Air).',
     rewardTokens: 2,
     category: 'operations',
     evaluate: (state) => {
@@ -598,6 +638,97 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
         current: hasCodeshare ? 1 : 0,
         target: 1,
         unlocked: hasCodeshare,
+      };
+    },
+  },
+  {
+    id: 'kangaroo_route',
+    title: 'Kangaroo route',
+    description:
+      'Connect Australia or New Zealand to Europe (LHR, CDG, or FRA) via a one-stop fifth-freedom tag or ultra-long-haul nonstop.',
+    rewardTokens: 3,
+    category: 'network',
+    evaluate: (state) => {
+      const europeCodes = new Set(['LHR', 'CDG', 'FRA']);
+      const isAnz = (code: string) => {
+        const s = AIRPORTS_BY_CODE[code];
+        return Boolean(s && !s.isApacGateway && !s.isGlobalGateway);
+      };
+      const hasTagKangaroo = state.tagServices.some(
+        (ts) =>
+          ts.dailySeatsPerLeg > 0 &&
+          ((isAnz(ts.originCode) && europeCodes.has(ts.gatewayCode)) ||
+            (isAnz(ts.gatewayCode) && europeCodes.has(ts.originCode)))
+      );
+      const hasNonstopKangaroo = state.routes.some(
+        (r) =>
+          r.activeAircraftCount > 0 &&
+          ((isAnz(r.from) && europeCodes.has(r.to)) ||
+            (isAnz(r.to) && europeCodes.has(r.from)))
+      );
+      const achieved = hasTagKangaroo || hasNonstopKangaroo;
+      return {
+        current: achieved ? 1 : 0,
+        target: 1,
+        unlocked: achieved,
+      };
+    },
+  },
+  {
+    id: 'global_carrier',
+    title: 'Global carrier',
+    description:
+      'Operate active flights serving ANZ, Asia-Pacific, and at least two Global gateway regions (Middle East, Europe, or North America).',
+    rewardTokens: 3,
+    category: 'network',
+    evaluate: (state) => {
+      let hasAnz = false;
+      let hasApac = false;
+      const globalRegions = new Set<string>();
+      for (const r of state.routes) {
+        if (r.activeAircraftCount <= 0) continue;
+        for (const code of [r.from, r.to]) {
+          const spec = AIRPORTS_BY_CODE[code];
+          if (!spec) continue;
+          if (spec.isGlobalGateway && spec.globalRegion) {
+            globalRegions.add(spec.globalRegion);
+          } else if (spec.isApacGateway) {
+            hasApac = true;
+          } else {
+            hasAnz = true;
+          }
+        }
+      }
+      const score =
+        (hasAnz ? 1 : 0) + (hasApac ? 1 : 0) + Math.min(2, globalRegions.size);
+      const unlocked = hasAnz && hasApac && globalRegions.size >= 2;
+      return {
+        current: score,
+        target: 4,
+        unlocked,
+        label: `${globalRegions.size}/2 global regions`,
+      };
+    },
+  },
+  {
+    id: 'airspace_strategist',
+    title: 'Airspace strategist',
+    description:
+      'Profitably operate a detoured Europe–East Asia sector avoiding Northern Airspace for 10 days, or resolve 2 global NOTAM events.',
+    rewardTokens: 3,
+    category: 'challenge',
+    evaluate: (state) => {
+      const detourDays = state.airspaceDetourProfitableDays;
+      const eventsResolved = state.globalEventsResolvedCount;
+      const unlocked = detourDays >= 10 || eventsResolved >= 2;
+      return {
+        current: unlocked ? 10 : Math.max(detourDays, eventsResolved * 5),
+        target: 10,
+        unlocked,
+        label:
+          eventsResolved >= 2
+            ? `${eventsResolved} NOTAMs resolved`
+            : `${detourDays}/10 detour days · ${eventsResolved}/2 NOTAMs`,
       };
     },
   },

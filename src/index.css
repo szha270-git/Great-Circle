@@ -3671,4 +3671,55 @@ button:disabled {
   }
 }
 
+/* Global Expansion: Northern Airspace Policy & NOTAM Dispatch Modal */
+.segmented.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.airspace-policy-card {
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.airspace-policy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.airspace-policy-head strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.notam-card {
+  border-color: #1F4970;
+}
+
+.dispatch-pill.notam {
+  background: rgba(115, 175, 224, 0.18);
+  color: #B4D7F5;
+  border: 1px solid rgba(180, 215, 245, 0.42);
+}
+
+.notam-telemetry {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 680px) {
+  .view-toggle-btn {
+    padding: 0 7px;
+    font-size: 10px;
+  }
+  .notam-telemetry {
+    grid-template-columns: 1fr;
+  }
+}
+
 

@@ -317,7 +317,11 @@ export function SplitFlapBar({
               className={`speed-btn ${s.val === 0 ? 'paused' : ''} ${
                 state.speed === s.val ? 'active' : ''
               }`}
-              disabled={state.activeEvent !== null || state.gameOver !== null}
+              disabled={
+                state.activeEvent !== null ||
+                state.activeGlobalEvent !== null ||
+                state.gameOver !== null
+              }
               onClick={() => onSetSpeed(s.val)}
               aria-label={s.title}
               title={s.title}

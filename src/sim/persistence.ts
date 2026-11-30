@@ -7,12 +7,15 @@ import {
   SERVICE_TIER_CONFIG,
 } from './catalog';
 import {
+  createEmptyGlobalModifiers,
   createInitialAirports,
   createInitialRivals,
   generateUsedMarket,
   recalculateNetworkMetrics,
 } from './simulation';
 import type {
+  ActiveGlobalEvent,
+  ActiveGlobalModifiers,
   ActiveOpsEvent,
   AirportRuntime,
   CodeshareAgreement,
@@ -21,6 +24,7 @@ import type {
   GameMode,
   GameState,
   MaintenancePolicy,
+  NorthernAirspacePolicy,
   OwnedAircraft,
   RivalAirline,
   Route,
@@ -368,12 +372,17 @@ function sanitizeCodeshares(rawCodeshares: unknown): CodeshareAgreement[] {
       VALID_CODESHARE_STATUS.has(entry.status as CodeshareStatus)
         ? (entry.status as CodeshareStatus)
         : 'active';
+    const suspendedReason =
+      entry.suspendedReason === 'reputation' || entry.suspendedReason === 'airspace'
+        ? entry.suspendedReason
+        : undefined;
     seen.add(partnerId);
     agreements.push({
       partnerId,
       status,
       signedDay: asNonNegativeInt(entry.signedDay, 0),
       lowRepDays: asNonNegativeInt(entry.lowRepDays, 0),
+      suspendedReason,
     });
   }
   return agreements;
@@ -420,6 +429,18 @@ function sanitizeRivals(rawRivals: unknown): RivalAirline[] {
       code,
       color,
       reputation: Math.max(20, Math.min(100, asFiniteNumber(entry.reputation, 75))),
+      canOverflyNorthernAirspace:
+        typeof entry.canOverflyNorthernAirspace === 'boolean'
+          ? entry.canOverflyNorthernAirspace
+          : id === 'rival-ee'
+          ? true
+          : undefined,
+      isGlobalRival:
+        typeof entry.isGlobalRival === 'boolean'
+          ? entry.isGlobalRival
+          : id === 'rival-ee' || id === 'rival-ma'
+          ? true
+          : undefined,
       routes,
     });
   }
@@ -463,6 +484,53 @@ function sanitizeActiveEvent(raw: unknown): ActiveOpsEvent | null {
     return null;
   }
   return raw as unknown as ActiveOpsEvent;
+}
+
+function sanitizeActiveGlobalEvent(raw: unknown): ActiveGlobalEvent | null {
+  if (!isRecord(raw)) return null;
+  if (
+    typeof raw.id !== 'number' ||
+    typeof raw.title !== 'string' ||
+    typeof raw.kind !== 'string' ||
+    !Array.isArray(raw.choices) ||
+    raw.choices.length === 0
+  ) {
+    return null;
+  }
+  return raw as unknown as ActiveGlobalEvent;
+}
+
+function sanitizeGlobalModifiers(raw: unknown): ActiveGlobalModifiers {
+  const empty = createEmptyGlobalModifiers();
+  if (!isRecord(raw)) return empty;
+  const meNotamDays = asNonNegativeInt(raw.meNotamDays, 0);
+  const shamalDays = asNonNegativeInt(raw.shamalDays, 0);
+  const fuelShockDays = asNonNegativeInt(raw.fuelShockDays, 0);
+  const fareWarDays = asNonNegativeInt(raw.fareWarDays, 0);
+  return {
+    meNotamDays,
+    meNotamMode:
+      meNotamDays > 0 && (raw.meNotamMode === 'detour' || raw.meNotamMode === 'pause')
+        ? raw.meNotamMode
+        : null,
+    shamalDays,
+    shamalMode:
+      shamalDays > 0 && (raw.shamalMode === 'delay' || raw.shamalMode === 'recover')
+        ? raw.shamalMode
+        : null,
+    fuelShockDays,
+    fuelShockTier:
+      fuelShockDays > 0 &&
+      typeof raw.fuelShockTier === 'string' &&
+      raw.fuelShockTier in FUEL_PRICE_CONFIG
+        ? (raw.fuelShockTier as FuelPriceTier)
+        : null,
+    fareWarDays,
+    fareWarMode:
+      fareWarDays > 0 && (raw.fareWarMode === 'match' || raw.fareWarMode === 'premium')
+        ? raw.fareWarMode
+        : null,
+  };
 }
 
 /**
@@ -526,6 +594,9 @@ export function validateAndHydrateSavedRun(raw: unknown): LoadedActiveRun | null
       ? (st.fuelPriceTier as FuelPriceTier)
       : 'normal';
 
+  const northernAirspacePolicy: NorthernAirspacePolicy =
+    st.northernAirspacePolicy === 'permit' ? 'permit' : 'avoid';
+
   const rawSpeed = st.speed as SimSpeed;
   const speed: SimSpeed = VALID_SPEEDS.has(rawSpeed) ? rawSpeed : 1;
   const rawResumeSpeed = st.resumeSpeed as SimSpeed;
@@ -533,6 +604,8 @@ export function validateAndHydrateSavedRun(raw: unknown): LoadedActiveRun | null
     VALID_SPEEDS.has(rawResumeSpeed) && rawResumeSpeed > 0 ? rawResumeSpeed : 1;
 
   const activeEvent = sanitizeActiveEvent(st.activeEvent);
+  const activeGlobalEvent = sanitizeActiveGlobalEvent(st.activeGlobalEvent);
+  const globalModifiers = sanitizeGlobalModifiers(st.globalModifiers);
 
   const hydratedBase: GameState = {
     started: true,
@@ -541,12 +614,15 @@ export function validateAndHydrateSavedRun(raw: unknown): LoadedActiveRun | null
     airlineName: asString(st.airlineName, 'Southern Cross').slice(0, 24),
     apacUnlocked: Boolean(st.apacUnlocked) || gameMode === 'sandbox',
     apacEligible: Boolean(st.apacEligible) || gameMode === 'sandbox',
+    globalUnlocked: Boolean(st.globalUnlocked) || gameMode === 'sandbox',
+    globalEligible: Boolean(st.globalEligible) || gameMode === 'sandbox',
+    northernAirspacePolicy,
     year,
     month,
     day,
     totalDays,
     dayProgress: 0,
-    speed: activeEvent ? 0 : speed === 0 ? 1 : speed,
+    speed: activeEvent || activeGlobalEvent ? 0 : speed === 0 ? 1 : speed,
     resumeSpeed,
     cash: st.cash,
     insolvencyDays: asNonNegativeInt(st.insolvencyDays, 0),
@@ -564,6 +640,8 @@ export function validateAndHydrateSavedRun(raw: unknown): LoadedActiveRun | null
     cumulativeCargoRevenue: Math.max(0, asFiniteNumber(st.cumulativeCargoRevenue, 0)),
     weatherEventsResolvedHighRep: asNonNegativeInt(st.weatherEventsResolvedHighRep, 0),
     winterHighLoadDays: asNonNegativeInt(st.winterHighLoadDays, 0),
+    airspaceDetourProfitableDays: asNonNegativeInt(st.airspaceDetourProfitableDays, 0),
+    globalEventsResolvedCount: asNonNegativeInt(st.globalEventsResolvedCount, 0),
     maxActiveRoutes: asNonNegativeInt(st.maxActiveRoutes, routes.length),
     peakFleetSize: Math.max(fleet.length, asNonNegativeInt(st.peakFleetSize, fleet.length)),
     maintenancePolicy: maintPolicy,
@@ -583,8 +661,11 @@ export function validateAndHydrateSavedRun(raw: unknown): LoadedActiveRun | null
     nextEventSeq: Math.max(1, asNonNegativeInt(st.nextEventSeq, 1)),
     daysSinceLastEvent: asNonNegativeInt(st.daysSinceLastEvent, 0),
     daysSinceLastMinorEvent: asNonNegativeInt(st.daysSinceLastMinorEvent, 0),
+    daysSinceLastGlobalEvent: asNonNegativeInt(st.daysSinceLastGlobalEvent, 0),
     lastMajorEventRealMs: 0,
     activeEvent,
+    activeGlobalEvent,
+    globalModifiers,
     gameOver: null,
     eventsResolvedCount: asNonNegativeInt(st.eventsResolvedCount, 0),
     notices: [],

@@ -16,9 +16,14 @@ import {
   checkAircraftRouteConnectivity,
   getAircraftRouteFrequency,
   getAircraftUtilisation,
+  getEffectiveRouteDistanceKm,
   getMaxAdditionalRoundTrips,
 } from '../sim/simulation';
-import type { GameState, MaintenancePolicy } from '../types/game';
+import type {
+  GameState,
+  MaintenancePolicy,
+  NorthernAirspacePolicy,
+} from '../types/game';
 import { BlueprintSvg } from './CollectibleArtwork';
 
 export type FleetDrawerTab = 'fleet' | 'market' | 'partners';
@@ -36,6 +41,7 @@ interface FleetDrawerProps {
   onAcquireAircraft: (specCode: string, mode: 'buy' | 'lease') => void;
   onBuyUsedAircraft: (listingId: string) => void;
   onSetMaintenancePolicy: (policy: MaintenancePolicy) => void;
+  onSetNorthernAirspacePolicy: (policy: NorthernAirspacePolicy) => void;
   onDisposeAircraft: (aircraftId: string) => void;
   onSignCodeshare: (partnerId: string) => void;
   onCancelCodeshare: (partnerId: string) => void;
@@ -57,6 +63,7 @@ export function FleetDrawer({
   onAcquireAircraft,
   onBuyUsedAircraft,
   onSetMaintenancePolicy,
+  onSetNorthernAirspacePolicy,
   onDisposeAircraft,
   onSignCodeshare,
   onCancelCodeshare,
@@ -240,7 +247,7 @@ export function FleetDrawer({
                         spec,
                         AIRPORTS_BY_CODE[r.from],
                         AIRPORTS_BY_CODE[r.to],
-                        r.distanceKm
+                        getEffectiveRouteDistanceKm(r)
                       );
                       if (!compat.compatible) return false;
                       if (
@@ -571,8 +578,92 @@ export function FleetDrawer({
           </div>
         ) : (
           <div className="item-list" data-testid="codeshare-partners-panel">
+            {/* Airline-level Northern Airspace Routing Policy */}
+            <div
+              className="catalog-card airspace-policy-card"
+              data-testid="fleet-airspace-policy-card"
+              style={{ gap: 6 }}
+            >
+              <div className="airspace-policy-head">
+                <span className="section-label" style={{ marginBottom: 0 }}>
+                  Northern Airspace Policy
+                </span>
+                <span
+                  className={`badge ${
+                    state.northernAirspacePolicy === 'avoid' ? 'sage' : 'crimson'
+                  }`}
+                >
+                  {state.northernAirspacePolicy === 'avoid'
+                    ? 'Avoid · Detour'
+                    : 'Overflight · War-Risk'}
+                </span>
+              </div>
+              <div
+                className="segmented two"
+                role="group"
+                aria-label="Northern airspace routing policy"
+              >
+                <button
+                  id="fleet-policy-avoid"
+                  type="button"
+                  className={`seg-btn ${
+                    state.northernAirspacePolicy === 'avoid' ? 'active' : ''
+                  }`}
+                  onClick={() => onSetNorthernAirspacePolicy('avoid')}
+                >
+                  <span>Avoid restricted</span>
+                  <small>+14–18% detour · Alliances OK</small>
+                </button>
+                <button
+                  id="fleet-policy-permit"
+                  type="button"
+                  className={`seg-btn ${
+                    state.northernAirspacePolicy === 'permit' ? 'active' : ''
+                  }`}
+                  onClick={() => onSetNorthernAirspacePolicy('permit')}
+                >
+                  <span>Permit overflight</span>
+                  <small>Direct arc · +$18K/d war-risk</small>
+                </button>
+              </div>
+              <div className="row-sub">
+                {state.northernAirspacePolicy === 'avoid'
+                  ? 'Routes crossing Russian airspace bend south via Central Asia (+14–18% distance, fuel & block time). Preserves Nihon Sky & Albion Air alliances.'
+                  : 'Direct polar/Siberian tracks cut fuel & flight time, but incur $18K/day war-risk insurance per sector, reputation drag, and block Nihon Sky (HND) & Albion Air (LHR).'}
+              </div>
+            </div>
+
+            {state.globalModifiers.meNotamDays > 0 ||
+            state.globalModifiers.shamalDays > 0 ||
+            state.globalModifiers.fuelShockDays > 0 ||
+            state.globalModifiers.fareWarDays > 0 ? (
+              <div className="callout-box warn" data-testid="active-notam-summary">
+                <strong>Active Global NOTAMs:</strong>{' '}
+                {[
+                  state.globalModifiers.meNotamDays > 0
+                    ? `ME Airspace ${
+                        state.globalModifiers.meNotamMode === 'pause'
+                          ? 'Pause'
+                          : 'Detour +16%'
+                      } (${state.globalModifiers.meNotamDays}d)`
+                    : null,
+                  state.globalModifiers.shamalDays > 0
+                    ? `Gulf Shamal (${state.globalModifiers.shamalDays}d)`
+                    : null,
+                  state.globalModifiers.fuelShockDays > 0
+                    ? `Maritime Fuel Shock (${state.globalModifiers.fuelShockDays}d)`
+                    : null,
+                  state.globalModifiers.fareWarDays > 0
+                    ? `Mirage Air Fare War (${state.globalModifiers.fareWarDays}d)`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            ) : null}
+
             <div className="callout-box info">
-              <strong>APAC Codeshare Alliances:</strong> Sign agreements with regional
+              <strong>International Codeshare Alliances:</strong> Sign agreements with
               flagship carriers once your reputation is <strong>≥70%</strong> and you
               operate an active route into their hub. Dropping below{' '}
               <strong>50% reputation</strong> triggers a partner warning and suspension.
@@ -595,6 +686,10 @@ export function FleetDrawer({
               const isActive = agreement?.status === 'active';
               const isWarned = agreement?.status === 'warned';
               const isSuspended = agreement?.status === 'suspended';
+              const blockedByOverflight = Boolean(
+                partner.blockedByNorthernOverflight &&
+                  state.northernAirspacePolicy === 'permit'
+              );
               const hasActiveRoute = state.routes.some(
                 (r) =>
                   r.activeAircraftCount > 0 &&
@@ -604,7 +699,11 @@ export function FleetDrawer({
               const cashOk =
                 state.gameMode === 'sandbox' || state.cash >= partner.monthlyFee;
               const canSign =
-                (!agreement || isSuspended) && hasActiveRoute && repOk && cashOk;
+                !blockedByOverflight &&
+                (!agreement || isSuspended) &&
+                hasActiveRoute &&
+                repOk &&
+                cashOk;
 
               return (
                 <div
@@ -615,7 +714,7 @@ export function FleetDrawer({
                       ? 'active-partner'
                       : isWarned
                       ? 'warned-partner'
-                      : isSuspended
+                      : isSuspended || blockedByOverflight
                       ? 'suspended-partner'
                       : ''
                   }`}
@@ -633,7 +732,9 @@ export function FleetDrawer({
                       </span>
                       <span className="badge neutral mono">{partner.hubCode}</span>
                     </div>
-                    {isActive ? (
+                    {blockedByOverflight ? (
+                      <span className="badge crimson">Blocked · Overflight</span>
+                    ) : isActive ? (
                       <span className="badge sage">Active</span>
                     ) : isWarned ? (
                       <span className="badge amber">Warned</span>
@@ -661,18 +762,35 @@ export function FleetDrawer({
                     <span className={`badge ${hasActiveRoute ? 'sage' : 'neutral'}`}>
                       {hasActiveRoute ? '✓' : '×'} Active {partner.hubCode} route
                     </span>
+                    {partner.blockedByNorthernOverflight ? (
+                      <span
+                        className={`badge ${
+                          blockedByOverflight ? 'crimson' : 'sage'
+                        }`}
+                      >
+                        {blockedByOverflight ? '×' : '✓'} Avoid northern airspace
+                      </span>
+                    ) : null}
                   </div>
 
-                  {isWarned ? (
+                  {blockedByOverflight ? (
+                    <div className="callout-box crimson" style={{ padding: '6px 8px' }}>
+                      {partner.name} blocks/suspends alliances while Northern Airspace
+                      overflight is permitted. Switch policy above to{' '}
+                      <strong>Avoid restricted</strong>.
+                    </div>
+                  ) : isWarned ? (
                     <div className="callout-box warn" style={{ padding: '6px 8px' }}>
                       Reputation fell below {partner.suspendReputation}% — recover
                       standing promptly or {partner.name} will suspend feed benefits.
                     </div>
                   ) : isSuspended ? (
                     <div className="callout-box crimson" style={{ padding: '6px 8px' }}>
-                      Agreement suspended due to low reputation (&lt;
-                      {partner.suspendReputation}%). Reach {partner.minReputation}% to
-                      re-sign.
+                      Agreement suspended due to{' '}
+                      {agreement?.suspendedReason === 'airspace'
+                        ? 'northern airspace overflight'
+                        : `low reputation (<${partner.suspendReputation}%)`}
+                      . Reach {partner.minReputation}% to re-sign.
                     </div>
                   ) : null}
 
@@ -697,7 +815,9 @@ export function FleetDrawer({
                         onClick={() => onSignCodeshare(partner.id)}
                       >
                         <span>
-                          {isSuspended
+                          {blockedByOverflight
+                            ? 'Blocked by Overflight Policy'
+                            : isSuspended
                             ? `Re-sign ${partner.name}`
                             : `Sign Codeshare (${partner.code})`}
                         </span>
