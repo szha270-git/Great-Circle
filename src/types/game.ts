@@ -105,6 +105,10 @@ export interface AircraftSpec {
   landingFee: number;
   turnaroundHours: number;
   silhouetteScale: number;
+  dailyHoursLimit?: number;
+  bellyCargoTonnes?: number;
+  dailyMaintMult?: number;
+  usedMarketOnly?: boolean;
   description: string;
 }
 

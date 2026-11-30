@@ -181,6 +181,10 @@ export const BELLY_CARGO_TONNES: Record<AircraftCategory, number> = {
   widebody: 11.5,
 };
 
+export function getAircraftBellyCargoTonnes(spec: AircraftSpec): number {
+  return spec.bellyCargoTonnes ?? BELLY_CARGO_TONNES[spec.category];
+}
+
 // Maximum daily scheduled operating hours by aircraft category
 export const DAILY_OPERATING_HOURS: Record<AircraftCategory, number> = {
   turboprop: 14,
@@ -191,7 +195,7 @@ export const DAILY_OPERATING_HOURS: Record<AircraftCategory, number> = {
 };
 
 export function getAircraftDailyHoursLimit(spec: AircraftSpec): number {
-  return DAILY_OPERATING_HOURS[spec.category];
+  return spec.dailyHoursLimit ?? DAILY_OPERATING_HOURS[spec.category];
 }
 
 export function getBitreBaseline(routeId: string): {

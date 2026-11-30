@@ -3,7 +3,6 @@ import {
   AIRPORTS,
   AIRPORTS_BY_CODE,
   APAC_GATEWAY_CODES,
-  BELLY_CARGO_TONNES,
   FUEL_PRICE_CONFIG,
   GAME_MODE_CONFIG,
   HAZARDS_CATALOG,
@@ -11,6 +10,7 @@ import {
   MONTH_NAMES,
   SERVICE_TIER_CONFIG,
   formatMoneyCompact,
+  getAircraftBellyCargoTonnes,
   getAircraftDailyHoursLimit,
   getBitreBaseline,
 } from './catalog';
@@ -181,13 +181,19 @@ export function checkAircraftRouteCompatibility(
   if (from.runwayLengthM < spec.minRunwayM) {
     return {
       compatible: false,
-      reason: `${from.code} runway ${from.runwayLengthM.toLocaleString()}m < ${spec.minRunwayM.toLocaleString()}m`,
+      reason:
+        spec.minRunwayM >= 3200
+          ? `Requires major hub runway (3,200m+) · ${from.code} is ${from.runwayLengthM.toLocaleString()}m`
+          : `${from.code} runway ${from.runwayLengthM.toLocaleString()}m < ${spec.minRunwayM.toLocaleString()}m`,
     };
   }
   if (to.runwayLengthM < spec.minRunwayM) {
     return {
       compatible: false,
-      reason: `${to.code} runway ${to.runwayLengthM.toLocaleString()}m < ${spec.minRunwayM.toLocaleString()}m`,
+      reason:
+        spec.minRunwayM >= 3200
+          ? `Requires major hub runway (3,200m+) · ${to.code} is ${to.runwayLengthM.toLocaleString()}m`
+          : `${to.code} runway ${to.runwayLengthM.toLocaleString()}m < ${spec.minRunwayM.toLocaleString()}m`,
     };
   }
   return { compatible: true };
@@ -1013,19 +1019,31 @@ const USED_NOTES = [
 ];
 
 export function generateUsedMarket(seedDay = 0): UsedAircraftListing[] {
-  const pool = ['ATR-72', 'E190-E2', 'A320N', 'A321XLR', 'B787-9'];
-  // Pick 3 distinct specs deterministically-ish with variety
-  const startIdx = Math.floor((seedDay / 60) % pool.length);
-  const picked = [
-    pool[startIdx % pool.length],
-    pool[(startIdx + 2) % pool.length],
-    pool[(startIdx + 3) % pool.length],
-  ];
+  const narrowPool = ['ATR-72', 'E190-E2', 'A220-300', 'A320N', 'A321XLR'];
+  const cycle = Math.floor(seedDay / 60);
+  const narrowA = narrowPool[cycle % narrowPool.length];
+  const narrowB = narrowPool[(cycle + 2) % narrowPool.length];
+  // Regularly offer A330-300 workhorses and occasionally surface a rare A380-800 superjumbo
+  const wideChoice =
+    cycle % 3 === 1
+      ? 'A380-800'
+      : cycle % 3 === 2
+      ? 'B787-9'
+      : 'A330-300';
+  const picked = [narrowA, wideChoice, narrowB];
 
   return picked.map((specCode, idx) => {
     const spec = AIRCRAFT_BY_CODE[specCode];
-    const discountPct = 32 + ((idx * 5 + Math.floor(Math.random() * 6)) % 14); // 32-45% off
-    const ageYears = 8 + idx * 3 + Math.floor(Math.random() * 4);
+    const isSuperjumbo = specCode === 'A380-800';
+    const isUsedOnly = Boolean(spec.usedMarketOnly);
+    const discountPct = isSuperjumbo
+      ? 38 + (cycle % 8)
+      : isUsedOnly
+      ? 35 + ((idx * 4 + (cycle % 7)) % 10)
+      : 32 + ((idx * 5 + Math.floor(Math.random() * 6)) % 14);
+    const ageYears = isSuperjumbo
+      ? 11 + (cycle % 4)
+      : 8 + idx * 3 + Math.floor(Math.random() * 4);
     const condition = Math.max(66, 88 - idx * 5 - Math.floor(Math.random() * 5));
     const fuelBurnMult = Number((1.12 + idx * 0.02 + Math.random() * 0.02).toFixed(2));
     const faultRiskMult = Number((1.25 + idx * 0.06 + Math.random() * 0.06).toFixed(2));
@@ -1040,7 +1058,11 @@ export function generateUsedMarket(seedDay = 0): UsedAircraftListing[] {
       discountPct,
       fuelBurnMult,
       faultRiskMult,
-      note: USED_NOTES[(startIdx + idx) % USED_NOTES.length],
+      note: isSuperjumbo
+        ? 'Ex-flagship superjumbo · 3,200m+ major hubs only'
+        : specCode === 'A330-300'
+        ? 'Former APAC trunk widebody · high belly cargo'
+        : USED_NOTES[(cycle + idx) % USED_NOTES.length],
     };
   });
 }
@@ -1617,7 +1639,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         (0.45 + 0.55 * state.fuelPriceMult * ac.fuelBurnMult);
       routeFlightCost +=
         legs * (r.distanceKm * fuelAdjustedCostPerKm + acSpec.landingFee);
-      routeCargoTonnesDaily += legs * BELLY_CARGO_TONNES[acSpec.category];
+      routeCargoTonnesDaily += legs * getAircraftBellyCargoTonnes(acSpec);
     }
 
     r.dailySeats = Math.round(rawSeats * r.throttleFactor);
@@ -1664,10 +1686,13 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     apB.dailyPassengersHandled += r.passengersCarried * 0.5;
   }
 
-  // Daily fleet maintenance overhead based on selected maintenance policy
+  // Daily fleet maintenance overhead based on selected maintenance policy & airframe complexity
   const maintCfg = MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy];
   const dailyMaintCost = Math.round(
-    state.fleet.length * maintCfg.dailyBasePerPlane * maintCfg.costMult
+    state.fleet.reduce((sum, ac) => {
+      const mult = AIRCRAFT_BY_CODE[ac.specCode]?.dailyMaintMult ?? 1;
+      return sum + maintCfg.dailyBasePerPlane * maintCfg.costMult * mult;
+    }, 0)
   );
   dailyCost += dailyMaintCost;
 
@@ -1691,7 +1716,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     return !APAC_GATEWAY_CODES.has(r.from) && !APAC_GATEWAY_CODES.has(r.to);
   }).length;
   const hasLongRangePlane = state.fleet.some(
-    (ac) => ac.specCode === 'A321XLR' || ac.specCode === 'B787-9'
+    (ac) => (AIRCRAFT_BY_CODE[ac.specCode]?.maxRangeKm ?? 0) >= 7000
   );
   const apacEligible =
     state.apacUnlocked ||
@@ -3276,6 +3301,21 @@ export function acquireAircraftAction(
 ): { state: GameState; aircraftId: string | null; error?: string } {
   const spec = AIRCRAFT_BY_CODE[specCode];
   if (!spec) return { state, aircraftId: null, error: 'Unknown aircraft' };
+
+  if (spec.usedMarketOnly && state.gameMode !== 'sandbox') {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${spec.code} is only available via the Used Market (or in Sandbox mode).`,
+          'warn'
+        ),
+      },
+      aircraftId: null,
+      error: 'Used Market only outside Sandbox',
+    };
+  }
 
   const upfrontCost = mode === 'buy' ? spec.purchaseCost : spec.monthlyLeaseCost;
   if (state.gameMode !== 'sandbox' && state.cash < upfrontCost) {

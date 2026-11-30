@@ -84,12 +84,14 @@ export function InspectorPanel({
     const isLockedGateway = Boolean(spec.isApacGateway) && !state.apacUnlocked;
 
     const runwaySummary =
-      spec.runwayLengthM >= 2800
-        ? 'All aircraft incl. B787-9'
+      spec.runwayLengthM >= 3200
+        ? 'All aircraft incl. A380-800'
+        : spec.runwayLengthM >= 2800
+        ? 'Up to A350-900 / B787-9 (A380 needs 3,200m+)'
         : spec.runwayLengthM >= 2250
-        ? 'Up to A321XLR (No B787-9)'
-        : spec.runwayLengthM >= 1850
-        ? 'Up to A320N (Short field)'
+        ? 'Up to A321XLR (No widebodies)'
+        : spec.runwayLengthM >= 1900
+        ? 'Up to A220-300 / A320N (Short field)'
         : 'Regional only (ATR-72 / E190-E2)';
 
     return (

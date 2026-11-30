@@ -5,6 +5,7 @@ import {
   AIRPORTS_BY_CODE,
   MAINTENANCE_POLICY_CONFIG,
   formatMoneyCompact,
+  getAircraftBellyCargoTonnes,
   getAircraftDailyHoursLimit,
 } from '../sim/catalog';
 import { BLUEPRINTS_BY_ID } from '../sim/logbook';
@@ -57,7 +58,10 @@ export function FleetDrawer({
   const routeById = Object.fromEntries(state.routes.map((r) => [r.id, r]));
   const activePolicy = MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy];
   const dailyMaintTotal = Math.round(
-    state.fleet.length * activePolicy.dailyBasePerPlane * activePolicy.costMult
+    state.fleet.reduce((sum, ac) => {
+      const mult = AIRCRAFT_BY_CODE[ac.specCode]?.dailyMaintMult ?? 1;
+      return sum + activePolicy.dailyBasePerPlane * activePolicy.costMult * mult;
+    }, 0)
   );
   const activeBlueprint = logbook.activeBlueprintId
     ? BLUEPRINTS_BY_ID[logbook.activeBlueprintId]
@@ -450,15 +454,31 @@ export function FleetDrawer({
               Factory New &amp; Lease
             </div>
             {AIRCRAFT_CATALOG.map((spec) => {
-              const canLease = state.cash >= spec.monthlyLeaseCost;
-              const canBuy = state.cash >= spec.purchaseCost;
+              const isUsedOnlyLocked =
+                Boolean(spec.usedMarketOnly) && state.gameMode !== 'sandbox';
+              const canLease =
+                !isUsedOnlyLocked && state.cash >= spec.monthlyLeaseCost;
+              const canBuy = !isUsedOnlyLocked && state.cash >= spec.purchaseCost;
+              const cargoTonnes = getAircraftBellyCargoTonnes(spec);
 
               return (
                 <div key={spec.code} className="catalog-card">
                   <div className="catalog-top">
-                    <span className="catalog-code">{spec.code}</span>
+                    <div className="row-title">
+                      <span className="catalog-code">{spec.code}</span>
+                      {spec.usedMarketOnly ? (
+                        <span className="badge amber">
+                          {state.gameMode === 'sandbox'
+                            ? 'Sandbox Unlocked'
+                            : 'Used Market Only'}
+                        </span>
+                      ) : null}
+                    </div>
                     <span className="row-sub">
-                      {spec.name} · <span className="mono">{getAircraftDailyHoursLimit(spec)}h/day</span>
+                      {spec.name} ·{' '}
+                      <span className="mono">
+                        {getAircraftDailyHoursLimit(spec)}h/day
+                      </span>
                     </span>
                   </div>
                   <div className="row-sub">{spec.description}</div>
@@ -477,33 +497,42 @@ export function FleetDrawer({
                       <strong>{spec.minRunwayM.toLocaleString()}m</strong>
                     </div>
                     <div className="spec-mini">
-                      <span>Op/km</span>
-                      <strong>${spec.operatingCostPerKm.toFixed(1)}</strong>
+                      <span>Cargo / Op</span>
+                      <strong>
+                        {cargoTonnes}t · ${spec.operatingCostPerKm.toFixed(1)}
+                      </strong>
                     </div>
                   </div>
 
-                  <div className="catalog-actions">
-                    <button
-                      id={`lease-${spec.code}`}
-                      type="button"
-                      className="buy-btn lease"
-                      disabled={!canLease}
-                      onClick={() => onAcquireAircraft(spec.code, 'lease')}
-                    >
-                      <span>Lease</span>
-                      <small>{formatMoneyCompact(spec.monthlyLeaseCost)}/mo</small>
-                    </button>
-                    <button
-                      id={`buy-${spec.code}`}
-                      type="button"
-                      className="buy-btn purchase"
-                      disabled={!canBuy}
-                      onClick={() => onAcquireAircraft(spec.code, 'buy')}
-                    >
-                      <span>Purchase</span>
-                      <small>{formatMoneyCompact(spec.purchaseCost)}</small>
-                    </button>
-                  </div>
+                  {isUsedOnlyLocked ? (
+                    <div className="row-sub" style={{ color: 'var(--amber)' }}>
+                      Watch the rotating Used Market above (or Sandbox mode) to acquire{' '}
+                      {spec.code}.
+                    </div>
+                  ) : (
+                    <div className="catalog-actions">
+                      <button
+                        id={`lease-${spec.code}`}
+                        type="button"
+                        className="buy-btn lease"
+                        disabled={!canLease}
+                        onClick={() => onAcquireAircraft(spec.code, 'lease')}
+                      >
+                        <span>Lease</span>
+                        <small>{formatMoneyCompact(spec.monthlyLeaseCost)}/mo</small>
+                      </button>
+                      <button
+                        id={`buy-${spec.code}`}
+                        type="button"
+                        className="buy-btn purchase"
+                        disabled={!canBuy}
+                        onClick={() => onAcquireAircraft(spec.code, 'buy')}
+                      >
+                        <span>Purchase</span>
+                        <small>{formatMoneyCompact(spec.purchaseCost)}</small>
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
