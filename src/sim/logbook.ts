@@ -565,6 +565,42 @@ export const ACHIEVEMENTS: AchievementSpec[] = [
       };
     },
   },
+  {
+    id: 'fifth_freedom',
+    title: 'Fifth freedom',
+    description:
+      'Profitably operate a one-stop fifth-freedom tag route linking an ANZ trunk with an Asia-Pacific gateway.',
+    rewardTokens: 3,
+    category: 'network',
+    evaluate: (state) => {
+      const profitableTag = state.tagServices.some(
+        (ts) => ts.throughPassengers > 0 && ts.combinedDailyProfit > 0
+      );
+      return {
+        current: profitableTag ? 1 : 0,
+        target: 1,
+        unlocked: profitableTag,
+      };
+    },
+  },
+  {
+    id: 'alliance_partner',
+    title: 'Alliance partner',
+    description:
+      'Sign your first international codeshare partnership (Formosa Wings, Lion City Air, or Nihon Sky).',
+    rewardTokens: 2,
+    category: 'operations',
+    evaluate: (state) => {
+      const hasCodeshare = state.codeshares.some(
+        (c) => c.status === 'active' || c.status === 'warned'
+      );
+      return {
+        current: hasCodeshare ? 1 : 0,
+        target: 1,
+        unlocked: hasCodeshare,
+      };
+    },
+  },
 ];
 
 export interface LogbookState {

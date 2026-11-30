@@ -3,6 +3,8 @@ import {
   AIRPORTS,
   AIRPORTS_BY_CODE,
   APAC_GATEWAY_CODES,
+  CODESHARE_PARTNERS_BY_ID,
+  CODESHARE_PARTNER_BY_HUB,
   FUEL_PRICE_CONFIG,
   GAME_MODE_CONFIG,
   HAZARDS_CATALOG,
@@ -21,6 +23,7 @@ import type {
   AircraftSpec,
   AirportRuntime,
   AirportSpec,
+  CodeshareAgreement,
   CountryCode,
   FuelPriceTier,
   GameMode,
@@ -34,6 +37,7 @@ import type {
   RivalShareEntry,
   Route,
   ServiceTier,
+  TagService,
   ToastNotice,
   UsedAircraftListing,
 } from '../types/game';
@@ -118,6 +122,7 @@ export function getAircraftUsedHours(
   if (!spec) return 0;
   const routeById = new Map(routes.map((r) => [r.id, r]));
   let total = 0;
+  const tagCounts = new Map<string, number>();
   for (const assignment of ac.assignments) {
     if (excludeRouteId && assignment.routeId === excludeRouteId) continue;
     const route = routeById.get(assignment.routeId);
@@ -125,6 +130,17 @@ export function getAircraftUsedHours(
     total +=
       getRoundTripHours(spec, route.distanceKm, route.serviceTier) *
       assignment.dailyRoundTrips;
+    if (route.tagServiceId && assignment.dailyRoundTrips === 1) {
+      tagCounts.set(route.tagServiceId, (tagCounts.get(route.tagServiceId) ?? 0) + 1);
+    }
+  }
+  const hasDedicatedTagRotation =
+    !excludeRouteId &&
+    ac.assignments.length === 2 &&
+    Array.from(tagCounts.values()).some((cnt) => cnt === 2);
+  if (hasDedicatedTagRotation) {
+    const maxHours = getAircraftDailyHoursLimit(spec);
+    return Math.min(maxHours, Math.round(total * 100) / 100);
   }
   return Math.round(total * 100) / 100;
 }
@@ -465,7 +481,8 @@ const TURNAROUND_VISUAL_SCALE = 0.35;
 export function buildAircraftDailyItinerary(
   aircraft: OwnedAircraft,
   routes: Route[],
-  airports?: Record<string, AirportRuntime>
+  airports?: Record<string, AirportRuntime>,
+  tagServices?: TagService[]
 ): AircraftDailyItinerary {
   const spec = AIRCRAFT_BY_CODE[aircraft.specCode];
   if (!spec) {
@@ -507,81 +524,96 @@ export function buildAircraftDailyItinerary(
     };
   }
 
-  // Choose primary pivot airport:
-  // - Single route: route.from
-  // - Multi-route: airport shared by the most assigned routes (tie-break: total frequency, hub status, code)
-  let pivotAirport: string;
-  if (activeEntries.length === 1) {
-    pivotAirport = activeEntries[0].route.from;
-  } else {
-    const routeDegree = new Map<string, number>();
-    const freqSum = new Map<string, number>();
-    for (const { route, assignment } of activeEntries) {
-      routeDegree.set(route.from, (routeDegree.get(route.from) ?? 0) + 1);
-      routeDegree.set(route.to, (routeDegree.get(route.to) ?? 0) + 1);
-      freqSum.set(
-        route.from,
-        (freqSum.get(route.from) ?? 0) + assignment.dailyRoundTrips
-      );
-      freqSum.set(
-        route.to,
-        (freqSum.get(route.to) ?? 0) + assignment.dailyRoundTrips
-      );
-    }
-
-    const candidates = Array.from(routeDegree.keys()).sort((a, b) => {
-      const degDiff = (routeDegree.get(b) ?? 0) - (routeDegree.get(a) ?? 0);
-      if (degDiff !== 0) return degDiff;
-      const freqDiff = (freqSum.get(b) ?? 0) - (freqSum.get(a) ?? 0);
-      if (freqDiff !== 0) return freqDiff;
-      const aPrimary = airports?.[a]?.isPrimaryHub ? 1 : 0;
-      const bPrimary = airports?.[b]?.isPrimaryHub ? 1 : 0;
-      if (aPrimary !== bPrimary) return bPrimary - aPrimary;
-      const aHub = airports?.[a]?.isHub ? 1 : 0;
-      const bHub = airports?.[b]?.isHub ? 1 : 0;
-      if (aHub !== bHub) return bHub - aHub;
-      return a.localeCompare(b);
-    });
-    pivotAirport = candidates[0];
-  }
-
-  // Build adjacency list & remaining round-trip counts for DFS Eulerian round-trip walk
-  const remainingRoundTrips = new Map<string, number>();
-  const incidentByAirport = new Map<string, Route[]>();
-
-  for (const { route, assignment } of activeEntries) {
-    remainingRoundTrips.set(route.id, assignment.dailyRoundTrips);
-    if (!incidentByAirport.has(route.from)) incidentByAirport.set(route.from, []);
-    if (!incidentByAirport.has(route.to)) incidentByAirport.set(route.to, []);
-    incidentByAirport.get(route.from)!.push(route);
-    incidentByAirport.get(route.to)!.push(route);
-  }
-
-  // Deterministic ordering at every airport
-  for (const list of incidentByAirport.values()) {
-    list.sort((a, b) => a.id.localeCompare(b.id));
-  }
-
+  let pivotAirport = '';
   const rawLegs: { route: Route; from: string; to: string }[] = [];
 
-  const traverse = (airportCode: string) => {
-    const incident = incidentByAirport.get(airportCode) ?? [];
-    for (const route of incident) {
-      while ((remainingRoundTrips.get(route.id) ?? 0) > 0) {
-        remainingRoundTrips.set(
-          route.id,
-          (remainingRoundTrips.get(route.id) ?? 0) - 1
-        );
-        const nextAirport =
-          route.from === airportCode ? route.to : route.from;
-        rawLegs.push({ route, from: airportCode, to: nextAirport });
-        traverse(nextAirport);
-        rawLegs.push({ route, from: nextAirport, to: airportCode });
-      }
-    }
-  };
+  // Dedicated fifth-freedom tag service: walk exact origin -> stopover -> gateway -> stopover -> origin
+  const activeTag = tagServices?.find((ts) => ts.aircraftId === aircraft.id);
+  const tagLeg1 = activeTag ? routeById.get(activeTag.leg1RouteId) : undefined;
+  const tagLeg2 = activeTag ? routeById.get(activeTag.leg2RouteId) : undefined;
 
-  traverse(pivotAirport);
+  if (activeTag && tagLeg1 && tagLeg2) {
+    pivotAirport = activeTag.originCode;
+    rawLegs.push(
+      { route: tagLeg1, from: activeTag.originCode, to: activeTag.stopoverCode },
+      { route: tagLeg2, from: activeTag.stopoverCode, to: activeTag.gatewayCode },
+      { route: tagLeg2, from: activeTag.gatewayCode, to: activeTag.stopoverCode },
+      { route: tagLeg1, from: activeTag.stopoverCode, to: activeTag.originCode }
+    );
+  } else {
+    // Choose primary pivot airport:
+    // - Single route: route.from
+    // - Multi-route: airport shared by the most assigned routes (tie-break: total frequency, hub status, code)
+    if (activeEntries.length === 1) {
+      pivotAirport = activeEntries[0].route.from;
+    } else {
+      const routeDegree = new Map<string, number>();
+      const freqSum = new Map<string, number>();
+      for (const { route, assignment } of activeEntries) {
+        routeDegree.set(route.from, (routeDegree.get(route.from) ?? 0) + 1);
+        routeDegree.set(route.to, (routeDegree.get(route.to) ?? 0) + 1);
+        freqSum.set(
+          route.from,
+          (freqSum.get(route.from) ?? 0) + assignment.dailyRoundTrips
+        );
+        freqSum.set(
+          route.to,
+          (freqSum.get(route.to) ?? 0) + assignment.dailyRoundTrips
+        );
+      }
+
+      const candidates = Array.from(routeDegree.keys()).sort((a, b) => {
+        const degDiff = (routeDegree.get(b) ?? 0) - (routeDegree.get(a) ?? 0);
+        if (degDiff !== 0) return degDiff;
+        const freqDiff = (freqSum.get(b) ?? 0) - (freqSum.get(a) ?? 0);
+        if (freqDiff !== 0) return freqDiff;
+        const aPrimary = airports?.[a]?.isPrimaryHub ? 1 : 0;
+        const bPrimary = airports?.[b]?.isPrimaryHub ? 1 : 0;
+        if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+        const aHub = airports?.[a]?.isHub ? 1 : 0;
+        const bHub = airports?.[b]?.isHub ? 1 : 0;
+        if (aHub !== bHub) return bHub - aHub;
+        return a.localeCompare(b);
+      });
+      pivotAirport = candidates[0];
+    }
+
+    // Build adjacency list & remaining round-trip counts for DFS Eulerian round-trip walk
+    const remainingRoundTrips = new Map<string, number>();
+    const incidentByAirport = new Map<string, Route[]>();
+
+    for (const { route, assignment } of activeEntries) {
+      remainingRoundTrips.set(route.id, assignment.dailyRoundTrips);
+      if (!incidentByAirport.has(route.from)) incidentByAirport.set(route.from, []);
+      if (!incidentByAirport.has(route.to)) incidentByAirport.set(route.to, []);
+      incidentByAirport.get(route.from)!.push(route);
+      incidentByAirport.get(route.to)!.push(route);
+    }
+
+    // Deterministic ordering at every airport
+    for (const list of incidentByAirport.values()) {
+      list.sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    const traverse = (airportCode: string) => {
+      const incident = incidentByAirport.get(airportCode) ?? [];
+      for (const route of incident) {
+        while ((remainingRoundTrips.get(route.id) ?? 0) > 0) {
+          remainingRoundTrips.set(
+            route.id,
+            (remainingRoundTrips.get(route.id) ?? 0) - 1
+          );
+          const nextAirport =
+            route.from === airportCode ? route.to : route.from;
+          rawLegs.push({ route, from: airportCode, to: nextAirport });
+          traverse(nextAirport);
+          rawLegs.push({ route, from: nextAirport, to: airportCode });
+        }
+      }
+    };
+
+    traverse(pivotAirport);
+  }
 
   const segments: ItinerarySegment[] = [];
   const flightLegs: ItineraryFlightSegment[] = [];
@@ -715,7 +747,8 @@ export function computeRenderedAircraftSnapshots(
     const itinerary = buildAircraftDailyItinerary(
       ac,
       state.routes,
-      state.airports
+      state.airports,
+      state.tagServices
     );
     const sampled = sampleAircraftItineraryState(
       itinerary,
@@ -1163,6 +1196,7 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     dailyDelayPenalty: 0,
     dailyNetProfit: 0,
     monthlyLeaseTotal: 0,
+    monthlyCodeshareTotal: 0,
     reputation: 82,
     dailyPassengers: 0,
     dailyConnectingPassengers: 0,
@@ -1179,6 +1213,8 @@ export function createPreStartState(gameMode: GameMode = 'executive'): GameState
     rivals: createInitialRivals(),
     airports: createInitialAirports(),
     routes: [],
+    tagServices: [],
+    codeshares: [],
     fleet: [],
     nextAircraftSeq: 1,
     nextEventSeq: 1,
@@ -1266,6 +1302,7 @@ export function startGameWithHub(
     dailyDelayPenalty: 0,
     dailyNetProfit: 0,
     monthlyLeaseTotal: 0,
+    monthlyCodeshareTotal: 0,
     reputation: 82,
     dailyPassengers: 0,
     dailyConnectingPassengers: 0,
@@ -1282,6 +1319,8 @@ export function startGameWithHub(
     rivals: createInitialRivals(),
     airports: createInitialAirports(hubSpec.code),
     routes: [],
+    tagServices: [],
+    codeshares: [],
     fleet: starterFleet,
     nextAircraftSeq: 3,
     nextEventSeq: 1,
@@ -1334,6 +1373,25 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     }
   }
 
+  // Active/warned international codeshare partners keyed by hub IATA code
+  const activePartnerByHub = new Map<
+    string,
+    { id: string; name: string; code: string; feedBonusPct: number }
+  >();
+  let monthlyCodeshareTotal = 0;
+  for (const ag of state.codeshares) {
+    if (ag.status === 'suspended') continue;
+    const partner = CODESHARE_PARTNERS_BY_ID[ag.partnerId];
+    if (!partner) continue;
+    monthlyCodeshareTotal += partner.monthlyFee;
+    activePartnerByHub.set(partner.hubCode, {
+      id: partner.id,
+      name: partner.name,
+      code: partner.code,
+      feedBonusPct: partner.feedBonusPct,
+    });
+  }
+
   const activeRouteByPair = new Map<string, Route>();
   const adj = new Map<string, Set<string>>();
 
@@ -1348,6 +1406,10 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       connectingDemand: 0,
       activeAircraftCount: 0,
       aogAircraftCount: 0,
+      tagServiceId: undefined,
+      codesharePartnerName: undefined,
+      codesharePartnerCode: undefined,
+      codeshareBonusPct: undefined,
     };
     const key = routeKey(clone.from, clone.to);
 
@@ -1383,6 +1445,28 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     return clone;
   });
 
+  const routeById = new Map(nextRoutes.map((r) => [r.id, r]));
+
+  // Retain valid fifth-freedom tag services and mark their component legs
+  const validTagServices: TagService[] = [];
+  const tagThroughPairs = new Set<string>();
+  for (const ts of state.tagServices) {
+    const leg1 = routeById.get(ts.leg1RouteId);
+    const leg2 = routeById.get(ts.leg2RouteId);
+    const ac = fleetById[ts.aircraftId];
+    if (!leg1 || !leg2 || !ac) continue;
+    if (
+      getAircraftRouteFrequency(ac, leg1.id) <= 0 ||
+      getAircraftRouteFrequency(ac, leg2.id) <= 0
+    ) {
+      continue;
+    }
+    leg1.tagServiceId = ts.id;
+    leg2.tagServiceId = ts.id;
+    tagThroughPairs.add(routeKey(ts.originCode, ts.gatewayCode));
+    validTagServices.push({ ...ts });
+  }
+
   // 1-stop connecting demand via player hubs
   const hubCodes = Object.values(airports)
     .filter((a) => a.isHub)
@@ -1395,7 +1479,10 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     for (let j = i + 1; j < connectedCodes.length; j++) {
       const codeA = connectedCodes[i];
       const codeB = connectedCodes[j];
-      if (activeRouteByPair.has(routeKey(codeA, codeB))) continue;
+      const pairKey = routeKey(codeA, codeB);
+      if (activeRouteByPair.has(pairKey)) continue;
+      // Skip generic 1-stop hub connection when a dedicated fifth-freedom tag already serves this O&D
+      if (tagThroughPairs.has(pairKey)) continue;
 
       const specA = AIRPORTS_BY_CODE[codeA];
       const specB = AIRPORTS_BY_CODE[codeB];
@@ -1465,6 +1552,16 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   let dailyCost = 0;
   let dailyPassengers = 0;
 
+  const rushDemandMult =
+    state.gameMode === 'rush'
+      ? 1 + 0.4 * Math.min(2.5, state.totalDays / 180)
+      : 1.0;
+  const repYield = 0.85 + 0.2 * (state.reputation / 100);
+  const routeUnitEconomics = new Map<
+    string,
+    { ticketPrice: number; ancillaryPerPax: number; serviceCostPerPax: number }
+  >();
+
   for (const r of nextRoutes) {
     const specA = AIRPORTS_BY_CODE[r.from];
     const specB = AIRPORTS_BY_CODE[r.to];
@@ -1513,6 +1610,17 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       }
     }
     const hubFeedMult = 1 + hubFeedBonusPct / 100;
+
+    // International codeshare feed & cargo boost on routes touching a signed partner hub
+    const partner =
+      activePartnerByHub.get(r.from) ?? activePartnerByHub.get(r.to);
+    const codeshareBonusPct = partner ? partner.feedBonusPct : 0;
+    const codeshareMult = 1 + codeshareBonusPct / 100;
+    if (partner) {
+      r.codesharePartnerName = partner.name;
+      r.codesharePartnerCode = partner.code;
+      r.codeshareBonusPct = partner.feedBonusPct;
+    }
 
     // Rival airline competition on overlapping corridors (rivals surge +1 freq during seasonal peaks)
     const overlappingRivals: {
@@ -1582,11 +1690,6 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
 
     // Slight market expansion when competitors stimulate a trunk (+18% total pie)
     const competitionPieBoost = overlappingRivals.length > 0 ? 1.18 : 1.0;
-    // Rush mode escalates passenger demand smoothly (~1.4x growth ramp over time)
-    const rushDemandMult =
-      state.gameMode === 'rush'
-        ? 1 + 0.4 * Math.min(2.5, state.totalDays / 180)
-        : 1.0;
 
     r.directDemand = Math.round(
       od.demand *
@@ -1594,7 +1697,8 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
         competitionPieBoost *
         playerShare *
         rushDemandMult *
-        hubFeedMult
+        hubFeedMult *
+        codeshareMult
     );
     r.connectingDemand = Math.round(
       r.connectingDemand * tierDemandMult * rushDemandMult
@@ -1647,12 +1751,16 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     r.unservedPassengers = Math.max(0, r.totalDemand - r.passengersCarried);
     r.loadFactor = r.dailySeats > 0 ? r.passengersCarried / r.dailySeats : 0;
 
-    // Ticket yield (with seasonal yield cycle) + ancillary + passive belly cargo (with hub feed & APAC cargo boost)
+    // Ticket yield (with seasonal yield cycle) + ancillary + passive belly cargo (with hub feed, codeshare & APAC cargo boost)
     const baseFare =
       42 + r.distanceKm * 0.098 * (r.distanceKm > 1600 ? 0.92 : 1.0);
-    const repYield = 0.85 + 0.2 * (state.reputation / 100);
     const ticketPrice =
       baseFare * tierCfg.baseFareMult * repYield * od.seasonYieldMultiplier;
+    routeUnitEconomics.set(r.id, {
+      ticketPrice,
+      ancillaryPerPax: tierCfg.ancillaryPerPax,
+      serviceCostPerPax: tierCfg.serviceCostPerPax,
+    });
 
     const ticketRevenue = r.passengersCarried * ticketPrice;
     const ancillaryRevenue = r.passengersCarried * tierCfg.ancillaryPerPax;
@@ -1665,6 +1773,7 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
       cargoBizFactor *
       cargoGatewayMult *
       hubFeedMult *
+      codeshareMult *
       r.throttleFactor;
     const cargoRevenue = routeCargoTonnesDaily * cargoYieldPerTonne;
     const paxServiceCost = r.passengersCarried * tierCfg.serviceCostPerPax;
@@ -1685,6 +1794,209 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     apA.dailyPassengersHandled += r.passengersCarried * 0.5;
     apB.dailyPassengersHandled += r.passengersCarried * 0.5;
   }
+
+  // Fifth-freedom one-stop tag services: layer 3rd stream (through-traffic) onto the single operating aircraft
+  const THROUGH_CONVENIENCE_MULT = 0.68;
+  const THROUGH_DISCOUNT_PCT = Math.round((1 - THROUGH_CONVENIENCE_MULT) * 100);
+
+  const computedTagServices: TagService[] = validTagServices.map((ts) => {
+    const leg1 = routeById.get(ts.leg1RouteId)!;
+    const leg2 = routeById.get(ts.leg2RouteId)!;
+    const ac = fleetById[ts.aircraftId]!;
+    const acSpec = AIRCRAFT_BY_CODE[ac.specCode];
+    const originSpec = AIRPORTS_BY_CODE[ts.originCode];
+    const gatewaySpec = AIRPORTS_BY_CODE[ts.gatewayCode];
+    const apOrigin = airports[ts.originCode];
+    const apGateway = airports[ts.gatewayCode];
+
+    const throughOd = calculateDirectODDemand(
+      originSpec,
+      gatewaySpec,
+      apOrigin.population,
+      apGateway.population,
+      state.month,
+      state.reputation
+    );
+    const leg2TierCfg = SERVICE_TIER_CONFIG[leg2.serviceTier];
+    const avgThruBiz = (originSpec.businessIndex + gatewaySpec.businessIndex) / 2;
+    const avgThruLei = (originSpec.leisureIndex + gatewaySpec.leisureIndex) / 2;
+    const thruTierMult = Math.max(
+      0.55,
+      leg2TierCfg.demandMult +
+        leg2TierCfg.businessBonusPerIdx * avgThruBiz +
+        leg2TierCfg.leisureBonusPerIdx * avgThruLei
+    );
+    const thruHubMult = 1 + leg2.hubFeedBonusPct / 100;
+    const thruCodeshareMult = 1 + (leg2.codeshareBonusPct ?? 0) / 100;
+
+    const throughDemand = Math.max(
+      12,
+      Math.round(
+        throughOd.demand *
+          THROUGH_CONVENIENCE_MULT *
+          thruTierMult *
+          rushDemandMult *
+          thruHubMult *
+          thruCodeshareMult
+      )
+    );
+
+    const leg1LocalDemand = leg1.totalDemand;
+    const leg2LocalDemand = leg2.totalDemand;
+
+    if (!acSpec || ac.aogDaysRemaining > 0) {
+      return {
+        ...ts,
+        leg1LocalDemand,
+        leg2LocalDemand,
+        throughDemand,
+        throughDiscountPct: THROUGH_DISCOUNT_PCT,
+        dailySeatsPerLeg: 0,
+        leg1LocalPassengers: 0,
+        leg2LocalPassengers: 0,
+        throughPassengers: 0,
+        throughDailyRevenue: 0,
+        combinedDailyRevenue: leg1.dailyRevenue + leg2.dailyRevenue,
+        combinedDailyCost: leg1.dailyCost + leg2.dailyCost,
+        combinedDailyProfit: leg1.dailyProfit + leg2.dailyProfit,
+      };
+    }
+
+    const dailySeatsPerLeg = Math.round(
+      acSpec.seats * 2 * Math.min(leg1.throttleFactor, leg2.throttleFactor)
+    );
+    const econ1 = routeUnitEconomics.get(leg1.id)!;
+    const econ2 = routeUnitEconomics.get(leg2.id)!;
+
+    // Through-ticket yield (slight 1-stop fare discount vs non-stop, ~0.92x)
+    const thruBaseFare =
+      42 + throughOd.distanceKm * 0.098 * (throughOd.distanceKm > 1600 ? 0.92 : 1.0);
+    const thruTicketPrice =
+      thruBaseFare *
+      0.92 *
+      leg2TierCfg.baseFareMult *
+      repYield *
+      throughOd.seasonYieldMultiplier;
+    const thruAncillaryPerPax = Math.round(leg2TierCfg.ancillaryPerPax * 1.15);
+    const thruServiceCostPerPax = Math.round(leg2TierCfg.serviceCostPerPax * 1.35);
+    const thruUnitNet = thruTicketPrice + thruAncillaryPerPax - thruServiceCostPerPax;
+
+    const leg1UnitNet =
+      econ1.ticketPrice + econ1.ancillaryPerPax - econ1.serviceCostPerPax;
+    const leg2UnitNet =
+      econ2.ticketPrice + econ2.ancillaryPerPax - econ2.serviceCostPerPax;
+
+    // Allocate through-passengers first into spare seats, and allow yield-positive displacement up to 65% of tag plane seats
+    const spare1 = Math.max(0, leg1.dailySeats - leg1.passengersCarried);
+    const spare2 = Math.max(0, leg2.dailySeats - leg2.passengersCarried);
+    const spareBoth = Math.min(spare1, spare2, dailySeatsPerLeg);
+    const maxYieldThrough = Math.min(
+      throughDemand,
+      dailySeatsPerLeg,
+      Math.max(spareBoth, Math.round(dailySeatsPerLeg * 0.65))
+    );
+
+    const evaluateNetGain = (candThru: number) => {
+      const rem1 = Math.max(0, leg1.dailySeats - candThru);
+      const rem2 = Math.max(0, leg2.dailySeats - candThru);
+      const newLocal1 = Math.min(leg1LocalDemand, rem1);
+      const newLocal2 = Math.min(leg2LocalDemand, rem2);
+      const disp1 = Math.max(0, leg1.passengersCarried - newLocal1);
+      const disp2 = Math.max(0, leg2.passengersCarried - newLocal2);
+      const netGain =
+        candThru * thruUnitNet - disp1 * leg1UnitNet - disp2 * leg2UnitNet;
+      return { newLocal1, newLocal2, disp1, disp2, netGain };
+    };
+
+    const candA = Math.min(throughDemand, spareBoth);
+    const evalA = evaluateNetGain(candA);
+    const evalB = evaluateNetGain(maxYieldThrough);
+
+    const throughPassengers =
+      evalB.netGain >= evalA.netGain ? maxYieldThrough : candA;
+    const chosen = evalB.netGain >= evalA.netGain ? evalB : evalA;
+
+    const throughDailyRevenue = Math.round(
+      throughPassengers * (thruTicketPrice + thruAncillaryPerPax)
+    );
+    const displacedRev1 = Math.round(
+      chosen.disp1 * (econ1.ticketPrice + econ1.ancillaryPerPax)
+    );
+    const displacedRev2 = Math.round(
+      chosen.disp2 * (econ2.ticketPrice + econ2.ancillaryPerPax)
+    );
+    const thruCostDelta = Math.round(
+      throughPassengers * thruServiceCostPerPax -
+        chosen.disp1 * econ1.serviceCostPerPax -
+        chosen.disp2 * econ2.serviceCostPerPax
+    );
+
+    const revHalf = Math.round(throughDailyRevenue * 0.5);
+    const costHalf = Math.round(thruCostDelta * 0.5);
+
+    const leg1RevDelta = revHalf - displacedRev1;
+    const leg2RevDelta = throughDailyRevenue - revHalf - displacedRev2;
+    const leg1CostDelta = costHalf;
+    const leg2CostDelta = thruCostDelta - costHalf;
+
+    // Update both component legs with combined demand, carried passengers, load factor, and incremental revenue
+    leg1.connectingDemand += throughDemand;
+    leg1.totalDemand = leg1.directDemand + leg1.connectingDemand;
+    const prevCarried1 = leg1.passengersCarried;
+    leg1.passengersCarried = Math.min(
+      leg1.dailySeats,
+      chosen.newLocal1 + throughPassengers
+    );
+    leg1.unservedPassengers = Math.max(0, leg1.totalDemand - leg1.passengersCarried);
+    leg1.loadFactor = leg1.dailySeats > 0 ? leg1.passengersCarried / leg1.dailySeats : 0;
+    leg1.dailyRevenue += leg1RevDelta;
+    leg1.dailyCost += leg1CostDelta;
+    leg1.dailyProfit = leg1.dailyRevenue - leg1.dailyCost;
+
+    leg2.connectingDemand += throughDemand;
+    leg2.totalDemand = leg2.directDemand + leg2.connectingDemand;
+    const prevCarried2 = leg2.passengersCarried;
+    leg2.passengersCarried = Math.min(
+      leg2.dailySeats,
+      chosen.newLocal2 + throughPassengers
+    );
+    leg2.unservedPassengers = Math.max(0, leg2.totalDemand - leg2.passengersCarried);
+    leg2.loadFactor = leg2.dailySeats > 0 ? leg2.passengersCarried / leg2.dailySeats : 0;
+    leg2.dailyRevenue += leg2RevDelta;
+    leg2.dailyCost += leg2CostDelta;
+    leg2.dailyProfit = leg2.dailyRevenue - leg2.dailyCost;
+
+    dailyRevenue += leg1RevDelta + leg2RevDelta;
+    dailyCost += leg1CostDelta + leg2CostDelta;
+    dailyPassengers +=
+      leg1.passengersCarried - prevCarried1 + (leg2.passengersCarried - prevCarried2);
+    totalConnectingPax += throughPassengers;
+
+    const leg1LocalOnTag = Math.min(
+      chosen.newLocal1,
+      Math.max(0, dailySeatsPerLeg - throughPassengers)
+    );
+    const leg2LocalOnTag = Math.min(
+      chosen.newLocal2,
+      Math.max(0, dailySeatsPerLeg - throughPassengers)
+    );
+
+    return {
+      ...ts,
+      leg1LocalDemand,
+      leg2LocalDemand,
+      throughDemand,
+      throughDiscountPct: THROUGH_DISCOUNT_PCT,
+      dailySeatsPerLeg,
+      leg1LocalPassengers: leg1LocalOnTag,
+      leg2LocalPassengers: leg2LocalOnTag,
+      throughPassengers,
+      throughDailyRevenue,
+      combinedDailyRevenue: leg1.dailyRevenue + leg2.dailyRevenue,
+      combinedDailyCost: leg1.dailyCost + leg2.dailyCost,
+      combinedDailyProfit: leg1.dailyProfit + leg2.dailyProfit,
+    };
+  });
 
   // Daily fleet maintenance overhead based on selected maintenance policy & airframe complexity
   const maintCfg = MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy];
@@ -1707,8 +2019,13 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
   }
 
   const dailyLeaseEquivalent = Math.round(monthlyLeaseTotal / 30);
+  const dailyCodeshareEquivalent = Math.round(monthlyCodeshareTotal / 30);
   const dailyNetProfit =
-    dailyRevenue - dailyCost - dailyDelayPenalty - dailyLeaseEquivalent;
+    dailyRevenue -
+    dailyCost -
+    dailyDelayPenalty -
+    dailyLeaseEquivalent -
+    dailyCodeshareEquivalent;
 
   const activeRouteCount = nextRoutes.filter((r) => r.activeAircraftCount > 0).length;
   const activeAnzRouteCount = nextRoutes.filter((r) => {
@@ -1729,12 +2046,14 @@ export function recalculateNetworkMetrics(state: GameState): GameState {
     apacEligible,
     airports,
     routes: nextRoutes,
+    tagServices: computedTagServices,
     dailyRevenue,
     dailyCargoRevenue,
     dailyCost,
     dailyDelayPenalty,
     dailyNetProfit,
     monthlyLeaseTotal,
+    monthlyCodeshareTotal,
     dailyPassengers,
     dailyConnectingPassengers: totalConnectingPax,
     maxActiveRoutes: Math.max(state.maxActiveRoutes, activeRouteCount),
@@ -2441,6 +2760,9 @@ export function stepOneDay(prevState: GameState): GameState {
     if (state.monthlyLeaseTotal > 0) {
       nextCash -= state.monthlyLeaseTotal;
     }
+    if (state.monthlyCodeshareTotal > 0) {
+      nextCash -= state.monthlyCodeshareTotal;
+    }
 
     // Executive mode: sustained severe overcrowding risks losing a purchased gate slot on monthly audit
     if (state.gameMode === 'executive') {
@@ -2678,6 +3000,44 @@ export function stepOneDay(prevState: GameState): GameState {
     }
   }
 
+  // International codeshare standing check: warn below 50% reputation, suspend if unresolved
+  const nextCodeshares: CodeshareAgreement[] = state.codeshares.map((ag) => {
+    if (ag.status === 'suspended') return ag;
+    const partner = CODESHARE_PARTNERS_BY_ID[ag.partnerId];
+    if (!partner) return ag;
+
+    if (nextReputation < partner.suspendReputation) {
+      const lowRepDays = ag.lowRepDays + 1;
+      if (lowRepDays >= 5 || nextReputation < 40) {
+        notices = pushNotice(
+          notices,
+          `${partner.name} (${partner.hubCode}) suspended your codeshare agreement after reputation fell below ${partner.suspendReputation}%.`,
+          'warn'
+        );
+        return { ...ag, status: 'suspended', lowRepDays };
+      }
+      if (ag.status === 'active') {
+        notices = pushNotice(
+          notices,
+          `Codeshare warning from ${partner.name} (${partner.hubCode}): reputation below ${partner.suspendReputation}% — recover standing or risk suspension.`,
+          'warn'
+        );
+      }
+      return { ...ag, status: 'warned', lowRepDays };
+    }
+
+    if (ag.status === 'warned' && nextReputation >= partner.suspendReputation + 5) {
+      notices = pushNotice(
+        notices,
+        `${partner.name} (${partner.hubCode}) lifted the codeshare warning — alliance restored to full standing.`,
+        'good'
+      );
+      return { ...ag, status: 'active', lowRepDays: 0 };
+    }
+
+    return { ...ag, lowRepDays: Math.max(0, ag.lowRepDays - 1) };
+  });
+
   const hasFlyingRoutes = state.routes.some((r) => r.activeAircraftCount > 0);
   const nextDaysSinceEvent = hasFlyingRoutes ? state.daysSinceLastEvent + 1 : 0;
   const nextDaysSinceMinor = hasFlyingRoutes ? state.daysSinceLastMinorEvent + 1 : 0;
@@ -2700,6 +3060,7 @@ export function stepOneDay(prevState: GameState): GameState {
     usedMarket: nextUsedMarket,
     rivals: nextRivals,
     airports: nextAirports,
+    codeshares: nextCodeshares,
     fleet: nextFleet,
     daysSinceLastEvent: nextDaysSinceEvent,
     daysSinceLastMinorEvent: nextDaysSinceMinor,
@@ -2942,9 +3303,18 @@ export function closeRouteAction(state: GameState, routeId: string): GameState {
   if (!target) return state;
 
   const nextRoutes = state.routes.filter((r) => r.id !== routeId);
+  const removedTags = state.tagServices.filter(
+    (ts) => ts.leg1RouteId === routeId || ts.leg2RouteId === routeId
+  );
+  const nextTagServices = state.tagServices.filter(
+    (ts) => ts.leg1RouteId !== routeId && ts.leg2RouteId !== routeId
+  );
+
   let notices = pushNotice(
     state.notices,
-    `Closed route ${target.from} ⇄ ${target.to}. Scheduled aircraft hours freed.`,
+    removedTags.length > 0
+      ? `Closed route ${target.from} ⇄ ${target.to} and unlinked fifth-freedom tag service.`
+      : `Closed route ${target.from} ⇄ ${target.to}. Scheduled aircraft hours freed.`,
     'info'
   );
 
@@ -2975,6 +3345,7 @@ export function closeRouteAction(state: GameState, routeId: string): GameState {
   return recalculateNetworkMetrics({
     ...state,
     routes: nextRoutes,
+    tagServices: nextTagServices,
     fleet: nextFleet,
     notices,
   });
@@ -2997,6 +3368,11 @@ export function setRouteServiceTierAction(
   const nextFleet = state.fleet.map((ac) => {
     const existing = ac.assignments.find((a) => a.routeId === routeId);
     if (!existing) return ac;
+
+    // Dedicated tag aircraft cap their 1-stop long-haul rotation cleanly at maxHours across all tiers
+    if (state.tagServices.some((ts) => ts.aircraftId === ac.id)) {
+      return ac;
+    }
 
     const spec = AIRCRAFT_BY_CODE[ac.specCode];
     if (!spec) return ac;
@@ -3064,6 +3440,22 @@ export function assignAircraftToRouteAction(
   const ac = state.fleet.find((f) => f.id === aircraftId);
   const route = state.routes.find((r) => r.id === routeId);
   if (!ac || !route) return { state, error: 'Invalid selection' };
+
+  const activeTag = state.tagServices.find((ts) => ts.aircraftId === ac.id);
+  if (activeTag) {
+    const tagLabel = `${activeTag.originCode}–${activeTag.stopoverCode}–${activeTag.gatewayCode}`;
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${ac.registration} is operating fifth-freedom tag ${tagLabel}. Unlink the tag first to reschedule.`,
+          'warn'
+        ),
+      },
+      error: `Operating tag ${tagLabel}`,
+    };
+  }
 
   if (ac.aogDaysRemaining > 0) {
     return {
@@ -3185,6 +3577,22 @@ export function setAircraftRouteFrequencyAction(
   const route = state.routes.find((r) => r.id === routeId);
   if (!ac || !route) return { state, error: 'Invalid selection' };
 
+  const activeTag = state.tagServices.find((ts) => ts.aircraftId === ac.id);
+  if (activeTag) {
+    const tagLabel = `${activeTag.originCode}–${activeTag.stopoverCode}–${activeTag.gatewayCode}`;
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${ac.registration} is locked to 1× daily fifth-freedom tag ${tagLabel}. Unlink tag to adjust frequency.`,
+          'warn'
+        ),
+      },
+      error: `Operating tag ${tagLabel}`,
+    };
+  }
+
   if (ac.aogDaysRemaining > 0) {
     return { state, error: 'Aircraft in AOG maintenance' };
   }
@@ -3254,7 +3662,12 @@ export function unassignAircraftAction(
   aircraftId: string,
   routeId?: string
 ): GameState {
-  if (routeId) {
+  const affectedTag = state.tagServices.find(
+    (ts) =>
+      ts.aircraftId === aircraftId &&
+      (!routeId || ts.leg1RouteId === routeId || ts.leg2RouteId === routeId)
+  );
+  if (routeId && !affectedTag) {
     const targetAc = state.fleet.find((f) => f.id === aircraftId);
     if (targetAc) {
       const removal = checkAircraftRouteRemoval(targetAc, routeId, state.routes);
@@ -3280,9 +3693,21 @@ export function unassignAircraftAction(
         : [],
     };
   });
+  const nextTagServices = affectedTag
+    ? state.tagServices.filter((ts) => ts.id !== affectedTag.id)
+    : state.tagServices;
+  const nextNotices = affectedTag
+    ? pushNotice(
+        state.notices,
+        `Unlinked fifth-freedom tag ${affectedTag.originCode}–${affectedTag.stopoverCode}–${affectedTag.gatewayCode}.`,
+        'info'
+      )
+    : state.notices;
   return recalculateNetworkMetrics({
     ...state,
+    tagServices: nextTagServices,
     fleet: nextFleet,
+    notices: nextNotices,
   });
 }
 
@@ -3463,10 +3888,14 @@ export function disposeAircraftAction(
   const spec = AIRCRAFT_BY_CODE[ac.specCode];
   const refund = ac.ownership === 'owned' ? Math.round(spec.purchaseCost * 0.72) : 0;
   const nextFleet = state.fleet.filter((f) => f.id !== aircraftId);
+  const nextTagServices = state.tagServices.filter(
+    (ts) => ts.aircraftId !== aircraftId
+  );
 
   return recalculateNetworkMetrics({
     ...state,
     cash: state.cash + refund,
+    tagServices: nextTagServices,
     fleet: nextFleet,
     notices: pushNotice(
       state.notices,
@@ -3476,6 +3905,421 @@ export function disposeAircraftAction(
       'info'
     ),
   });
+}
+
+export interface EligibleTagLink {
+  leg1RouteId: string;
+  leg2RouteId: string;
+  originCode: string;
+  stopoverCode: string;
+  gatewayCode: string;
+  compatibleAircraft: OwnedAircraft[];
+  bestAircraft: OwnedAircraft | null;
+  estimatedThroughDemand: number;
+}
+
+function classifyTagPair(
+  rA: Route,
+  rB: Route
+): {
+  leg1: Route;
+  leg2: Route;
+  originCode: string;
+  stopoverCode: string;
+  gatewayCode: string;
+} | null {
+  const aHasApac = APAC_GATEWAY_CODES.has(rA.from) || APAC_GATEWAY_CODES.has(rA.to);
+  const bHasApac = APAC_GATEWAY_CODES.has(rB.from) || APAC_GATEWAY_CODES.has(rB.to);
+  if (aHasApac === bHasApac) return null; // exactly one APAC gateway route + one ANZ trunk
+
+  const leg1 = aHasApac ? rB : rA;
+  const leg2 = aHasApac ? rA : rB;
+
+  // Both legs must be single-gateway APAC + ANZ domestic/trans-Tasman
+  const leg2FromApac = APAC_GATEWAY_CODES.has(leg2.from);
+  const leg2ToApac = APAC_GATEWAY_CODES.has(leg2.to);
+  if (leg2FromApac && leg2ToApac) return null;
+
+  const gatewayCode = leg2FromApac ? leg2.from : leg2.to;
+  const stopoverCode = leg2FromApac ? leg2.to : leg2.from;
+
+  if (leg1.from !== stopoverCode && leg1.to !== stopoverCode) return null;
+  const originCode = leg1.from === stopoverCode ? leg1.to : leg1.from;
+  if (originCode === gatewayCode) return null;
+
+  return { leg1, leg2, originCode, stopoverCode, gatewayCode };
+}
+
+function findCompatibleTagAircraft(
+  state: GameState,
+  leg1: Route,
+  leg2: Route
+): OwnedAircraft[] {
+  const leg1From = AIRPORTS_BY_CODE[leg1.from];
+  const leg1To = AIRPORTS_BY_CODE[leg1.to];
+  const leg2From = AIRPORTS_BY_CODE[leg2.from];
+  const leg2To = AIRPORTS_BY_CODE[leg2.to];
+  if (!leg1From || !leg1To || !leg2From || !leg2To) return [];
+
+  const busyTagAircraft = new Set(state.tagServices.map((ts) => ts.aircraftId));
+
+  return state.fleet
+    .filter((ac) => {
+      if (ac.aogDaysRemaining > 0) return false;
+      if (busyTagAircraft.has(ac.id)) return false;
+      const spec = AIRCRAFT_BY_CODE[ac.specCode];
+      if (!spec) return false;
+      if (
+        !checkAircraftRouteCompatibility(spec, leg1From, leg1To, leg1.distanceKm)
+          .compatible
+      ) {
+        return false;
+      }
+      if (
+        !checkAircraftRouteCompatibility(spec, leg2From, leg2To, leg2.distanceKm)
+          .compatible
+      ) {
+        return false;
+      }
+      // Aircraft must not be tied up on unrelated third routes
+      const hasUnrelatedRoute = ac.assignments.some(
+        (a) => a.routeId !== leg1.id && a.routeId !== leg2.id
+      );
+      return !hasUnrelatedRoute;
+    })
+    .sort((a, b) => {
+      const aOnLeg2 = getAircraftRouteFrequency(a, leg2.id) > 0 ? 0 : 1;
+      const bOnLeg2 = getAircraftRouteFrequency(b, leg2.id) > 0 ? 0 : 1;
+      if (aOnLeg2 !== bOnLeg2) return aOnLeg2 - bOnLeg2;
+      const aIdle = a.assignments.length === 0 ? 0 : 1;
+      const bIdle = b.assignments.length === 0 ? 0 : 1;
+      if (aIdle !== bIdle) return aIdle - bIdle;
+      return (
+        (AIRCRAFT_BY_CODE[b.specCode]?.seats ?? 0) -
+        (AIRCRAFT_BY_CODE[a.specCode]?.seats ?? 0)
+      );
+    });
+}
+
+/**
+ * Returns eligible one-stop fifth-freedom tag pairings involving `routeId`.
+ */
+export function getEligibleTagLinksForRoute(
+  state: GameState,
+  routeId: string
+): EligibleTagLink[] {
+  const target = state.routes.find((r) => r.id === routeId);
+  if (!target || target.tagServiceId) return [];
+
+  const links: EligibleTagLink[] = [];
+  for (const other of state.routes) {
+    if (other.id === target.id || other.tagServiceId) continue;
+    const pair = classifyTagPair(target, other);
+    if (!pair) continue;
+
+    const originSpec = AIRPORTS_BY_CODE[pair.originCode];
+    const gatewaySpec = AIRPORTS_BY_CODE[pair.gatewayCode];
+    const apOrigin = state.airports[pair.originCode];
+    const apGateway = state.airports[pair.gatewayCode];
+    const od = calculateDirectODDemand(
+      originSpec,
+      gatewaySpec,
+      apOrigin.population,
+      apGateway.population,
+      state.month,
+      state.reputation
+    );
+    const compatibleAircraft = findCompatibleTagAircraft(
+      state,
+      pair.leg1,
+      pair.leg2
+    );
+
+    links.push({
+      leg1RouteId: pair.leg1.id,
+      leg2RouteId: pair.leg2.id,
+      originCode: pair.originCode,
+      stopoverCode: pair.stopoverCode,
+      gatewayCode: pair.gatewayCode,
+      compatibleAircraft,
+      bestAircraft: compatibleAircraft[0] ?? null,
+      estimatedThroughDemand: Math.max(12, Math.round(od.demand * 0.68)),
+    });
+  }
+
+  return links.sort((a, b) => {
+    const aReady = a.bestAircraft ? 0 : 1;
+    const bReady = b.bestAircraft ? 0 : 1;
+    if (aReady !== bReady) return aReady - bReady;
+    return b.estimatedThroughDemand - a.estimatedThroughDemand;
+  });
+}
+
+/**
+ * Links an ANZ domestic/trans-Tasman trunk and a connected APAC gateway route into a single
+ * one-stop fifth-freedom tag service operated continuously by one long-haul aircraft.
+ */
+export function createTagServiceAction(
+  state: GameState,
+  routeAId: string,
+  routeBId: string,
+  preferredAircraftId?: string
+): { state: GameState; tagServiceId: string | null; error?: string } {
+  const rA = state.routes.find((r) => r.id === routeAId);
+  const rB = state.routes.find((r) => r.id === routeBId);
+  if (!rA || !rB) {
+    return { state, tagServiceId: null, error: 'Route not found' };
+  }
+  if (rA.tagServiceId || rB.tagServiceId) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          'One of these sectors is already linked to a fifth-freedom tag service.',
+          'warn'
+        ),
+      },
+      tagServiceId: null,
+      error: 'Already part of a tag service',
+    };
+  }
+
+  const pair = classifyTagPair(rA, rB);
+  if (!pair) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          'Tag services must link one ANZ trunk and one connected Asia-Pacific gateway route sharing a stopover city.',
+          'warn'
+        ),
+      },
+      tagServiceId: null,
+      error: 'Invalid route pairing for fifth-freedom tag',
+    };
+  }
+
+  const compatible = findCompatibleTagAircraft(state, pair.leg1, pair.leg2);
+  const chosen = preferredAircraftId
+    ? compatible.find((ac) => ac.id === preferredAircraftId)
+    : compatible[0];
+
+  if (!chosen) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `No compatible long-haul aircraft available for ${pair.originCode}–${pair.stopoverCode}–${pair.gatewayCode} (needs range & runway clearance at all 3 airports).`,
+          'warn'
+        ),
+      },
+      tagServiceId: null,
+      error: 'No compatible long-haul aircraft available',
+    };
+  }
+
+  const tagId = `tag-${pair.originCode}-${pair.stopoverCode}-${pair.gatewayCode}`;
+  const newTag: TagService = {
+    id: tagId,
+    originCode: pair.originCode,
+    stopoverCode: pair.stopoverCode,
+    gatewayCode: pair.gatewayCode,
+    leg1RouteId: pair.leg1.id,
+    leg2RouteId: pair.leg2.id,
+    aircraftId: chosen.id,
+    leg1LocalDemand: 0,
+    leg2LocalDemand: 0,
+    throughDemand: 0,
+    throughDiscountPct: 32,
+    dailySeatsPerLeg: 0,
+    leg1LocalPassengers: 0,
+    leg2LocalPassengers: 0,
+    throughPassengers: 0,
+    throughDailyRevenue: 0,
+    combinedDailyRevenue: 0,
+    combinedDailyCost: 0,
+    combinedDailyProfit: 0,
+  };
+
+  const nextFleet = state.fleet.map((ac) =>
+    ac.id === chosen.id
+      ? {
+          ...ac,
+          assignments: [
+            { routeId: pair.leg1.id, dailyRoundTrips: 1 },
+            { routeId: pair.leg2.id, dailyRoundTrips: 1 },
+          ],
+        }
+      : ac
+  );
+
+  const nextState = recalculateNetworkMetrics({
+    ...state,
+    fleet: nextFleet,
+    tagServices: [...state.tagServices, newTag],
+    notices: pushNotice(
+      state.notices,
+      `Launched fifth-freedom tag ${pair.originCode} → ${pair.stopoverCode} → ${pair.gatewayCode} operated by ${chosen.specCode} (${chosen.registration}).`,
+      'good'
+    ),
+  });
+
+  return { state: nextState, tagServiceId: tagId };
+}
+
+/**
+ * Unlinks a fifth-freedom tag service, leaving the operating aircraft on its APAC gateway leg.
+ */
+export function removeTagServiceAction(
+  state: GameState,
+  tagServiceId: string
+): GameState {
+  const target = state.tagServices.find((ts) => ts.id === tagServiceId);
+  if (!target) return state;
+
+  const nextTagServices = state.tagServices.filter(
+    (ts) => ts.id !== tagServiceId
+  );
+  // Keep the long-haul aircraft on leg2 (APAC gateway) so its daily hours stay within limit
+  const nextFleet = state.fleet.map((ac) =>
+    ac.id === target.aircraftId
+      ? {
+          ...ac,
+          assignments: ac.assignments.filter(
+            (a) => a.routeId !== target.leg1RouteId
+          ),
+        }
+      : ac
+  );
+
+  return recalculateNetworkMetrics({
+    ...state,
+    tagServices: nextTagServices,
+    fleet: nextFleet,
+    notices: pushNotice(
+      state.notices,
+      `Unlinked fifth-freedom tag ${target.originCode}–${target.stopoverCode}–${target.gatewayCode}. Aircraft kept on ${target.stopoverCode} ⇄ ${target.gatewayCode}.`,
+      'info'
+    ),
+  });
+}
+
+/**
+ * Signs an international codeshare agreement with a fictional APAC partner carrier
+ * once airline reputation is ≥70% and an active route touches that partner's gateway.
+ */
+export function signCodeshareAction(
+  state: GameState,
+  partnerId: string
+): { state: GameState; error?: string } {
+  const partner = CODESHARE_PARTNERS_BY_ID[partnerId];
+  if (!partner) return { state, error: 'Unknown partner carrier' };
+
+  const existing = state.codeshares.find((c) => c.partnerId === partnerId);
+  if (existing && existing.status !== 'suspended') {
+    return { state, error: 'Codeshare already active' };
+  }
+
+  const hasActiveGatewayRoute = state.routes.some(
+    (r) =>
+      r.activeAircraftCount > 0 &&
+      (r.from === partner.hubCode || r.to === partner.hubCode)
+  );
+  if (!hasActiveGatewayRoute) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `Fly an active route into ${partner.hubCode} before signing a codeshare with ${partner.name}.`,
+          'warn'
+        ),
+      },
+      error: `Requires active route into ${partner.hubCode}`,
+    };
+  }
+
+  if (state.reputation < partner.minReputation) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `${partner.name} requires ≥${partner.minReputation}% reputation (currently ${Math.round(state.reputation)}%).`,
+          'warn'
+        ),
+      },
+      error: `Requires ≥${partner.minReputation}% reputation`,
+    };
+  }
+
+  if (state.gameMode !== 'sandbox' && state.cash < partner.monthlyFee) {
+    return {
+      state: {
+        ...state,
+        notices: pushNotice(
+          state.notices,
+          `Need ${formatMoneyCompact(partner.monthlyFee)} to sign ${partner.name} codeshare.`,
+          'warn'
+        ),
+      },
+      error: 'Insufficient cash for partnership fee',
+    };
+  }
+
+  const newAgreement: CodeshareAgreement = {
+    partnerId: partner.id,
+    status: 'active',
+    signedDay: state.totalDays,
+    lowRepDays: 0,
+  };
+  const nextCodeshares = existing
+    ? state.codeshares.map((c) =>
+        c.partnerId === partnerId ? newAgreement : c
+      )
+    : [...state.codeshares, newAgreement];
+
+  const nextState = recalculateNetworkMetrics({
+    ...state,
+    cash: spendCash(state, partner.monthlyFee),
+    codeshares: nextCodeshares,
+    notices: pushNotice(
+      state.notices,
+      `Signed codeshare with ${partner.name} (${partner.code}) at ${partner.hubCode}: +${partner.feedBonusPct}% passenger & cargo feed (${formatMoneyCompact(partner.monthlyFee)}/mo).`,
+      'good'
+    ),
+  });
+
+  return { state: nextState };
+}
+
+/**
+ * Cancels an active or warned international codeshare partnership.
+ */
+export function cancelCodeshareAction(
+  state: GameState,
+  partnerId: string
+): GameState {
+  const partner = CODESHARE_PARTNERS_BY_ID[partnerId];
+  const existing = state.codeshares.find((c) => c.partnerId === partnerId);
+  if (!existing) return state;
+
+  return recalculateNetworkMetrics({
+    ...state,
+    codeshares: state.codeshares.filter((c) => c.partnerId !== partnerId),
+    notices: pushNotice(
+      state.notices,
+      `Ended codeshare agreement with ${partner?.name ?? partnerId}.`,
+      'info'
+    ),
+  });
+}
+
+export function getCodesharePartnerForRoute(route: Pick<Route, 'from' | 'to'>) {
+  return CODESHARE_PARTNER_BY_HUB[route.from] ?? CODESHARE_PARTNER_BY_HUB[route.to] ?? null;
 }
 
 export function buyGateSlotsAction(

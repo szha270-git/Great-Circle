@@ -1,6 +1,7 @@
 import {
   AIRCRAFT_BY_CODE,
   AIRPORTS_BY_CODE,
+  CODESHARE_PARTNER_BY_HUB,
   COUNTRY_LABELS,
   SERVICE_TIER_CONFIG,
   formatMoneyCompact,
@@ -16,6 +17,8 @@ import {
   getAircraftRouteFrequency,
   getAircraftUtilisation,
   getAirportSeasonSummary,
+  getCodesharePartnerForRoute,
+  getEligibleTagLinksForRoute,
   getGateSlotUpgradeCost,
   getMaxAdditionalRoundTrips,
   getRoundTripHours,
@@ -37,10 +40,18 @@ interface InspectorPanelProps {
   ) => void;
   onUnassignAircraft: (aircraftId: string, routeId: string) => void;
   onCloseRoute: (routeId: string) => void;
+  onCreateTagService: (
+    routeAId: string,
+    routeBId: string,
+    preferredAircraftId?: string
+  ) => void;
+  onRemoveTagService: (tagServiceId: string) => void;
+  onSignCodeshare: (partnerId: string) => void;
   onBuyGateSlots: (airportCode: string) => void;
   onUpgradeHub: (airportCode: string) => void;
   onUnlockApac: () => void;
   onOpenMarket: () => void;
+  onOpenPartners: () => void;
 }
 
 export function InspectorPanel({
@@ -54,10 +65,14 @@ export function InspectorPanel({
   onSetAircraftFrequency,
   onUnassignAircraft,
   onCloseRoute,
+  onCreateTagService,
+  onRemoveTagService,
+  onSignCodeshare,
   onBuyGateSlots,
   onUpgradeHub,
   onUnlockApac,
   onOpenMarket,
+  onOpenPartners,
 }: InspectorPanelProps) {
   if (!selection) return null;
 
@@ -127,6 +142,12 @@ export function InspectorPanel({
             {spec.cargoIndex && spec.cargoIndex >= 8 ? (
               <span className="badge brass">
                 Cargo Hub {spec.cargoIndex}/10
+              </span>
+            ) : null}
+            {CODESHARE_PARTNER_BY_HUB[spec.code] ? (
+              <span className="badge codeshare">
+                Partner Hub · {CODESHARE_PARTNER_BY_HUB[spec.code].name} (+
+                {CODESHARE_PARTNER_BY_HUB[spec.code].feedBonusPct}%)
               </span>
             ) : null}
             {seasonSummary ? (
@@ -375,6 +396,24 @@ export function InspectorPanel({
         ? 'amber'
         : 'sage';
 
+    const activeTag = route.tagServiceId
+      ? state.tagServices.find((ts) => ts.id === route.tagServiceId) ?? null
+      : null;
+    const eligibleTagLinks = activeTag
+      ? []
+      : getEligibleTagLinksForRoute(state, route.id);
+    const routePartner = getCodesharePartnerForRoute(route);
+    const partnerAgreement = routePartner
+      ? state.codeshares.find((c) => c.partnerId === routePartner.id) ?? null
+      : null;
+    const canQuickSignPartner =
+      Boolean(routePartner) &&
+      (!partnerAgreement || partnerAgreement.status === 'suspended') &&
+      route.activeAircraftCount > 0 &&
+      state.reputation >= (routePartner?.minReputation ?? 70) &&
+      (state.gameMode === 'sandbox' ||
+        state.cash >= (routePartner?.monthlyFee ?? 0));
+
     return (
       <aside className="inspector-card" aria-label={`Route inspector ${route.from} to ${route.to}`}>
         <div className="card-header">
@@ -423,6 +462,28 @@ export function InspectorPanel({
             <span className={`badge ${knockTone}`}>
               BITRE Cancel {route.cancelRiskPct}% · Knock-On {route.knockOnRiskLevel}
             </span>
+            {route.codesharePartnerName && route.codeshareBonusPct ? (
+              <span
+                className={`badge ${
+                  partnerAgreement?.status === 'warned' ? 'amber' : 'codeshare'
+                }`}
+                data-testid="codeshare-badge"
+                title={`Codeshare with ${route.codesharePartnerName} (${route.codesharePartnerCode}) boosts passenger feed & belly cargo by +${route.codeshareBonusPct}%`}
+              >
+                Codeshare · {route.codesharePartnerName} +{route.codeshareBonusPct}%
+                {partnerAgreement?.status === 'warned' ? ' (Warned)' : ''}
+              </span>
+            ) : null}
+            {activeTag ? (
+              <span
+                className="badge brass"
+                data-testid="tag-route-badge"
+                title={`One-stop fifth-freedom tag: ${activeTag.originCode} → ${activeTag.stopoverCode} → ${activeTag.gatewayCode}`}
+              >
+                5th Freedom · {activeTag.originCode}–{activeTag.stopoverCode}–
+                {activeTag.gatewayCode}
+              </span>
+            ) : null}
             {route.seasonLabel ? (
               <span
                 className={`badge ${route.seasonMultiplier < 1 ? 'neutral' : 'amber'}`}
@@ -454,6 +515,218 @@ export function InspectorPanel({
               </span>
             ) : null}
           </div>
+
+          {routePartner &&
+          (!partnerAgreement || partnerAgreement.status === 'suspended') ? (
+            <div
+              className={`callout-box ${
+                partnerAgreement?.status === 'suspended' ? 'warn' : 'info'
+              }`}
+              data-testid="codeshare-offer-box"
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <strong>
+                    {partnerAgreement?.status === 'suspended'
+                      ? `Codeshare Suspended · ${routePartner.name}`
+                      : `Codeshare Available · ${routePartner.name} (${routePartner.code})`}
+                  </strong>
+                  <div style={{ marginTop: 2 }}>
+                    +{routePartner.feedBonusPct}% passenger &amp; cargo feed via{' '}
+                    {routePartner.hubCode} ·{' '}
+                    <span className="mono">
+                      {formatMoneyCompact(routePartner.monthlyFee)}/mo
+                    </span>
+                    {state.reputation < routePartner.minReputation
+                      ? ` (needs ≥${routePartner.minReputation}% rep)`
+                      : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    id={`route-sign-codeshare-${routePartner.id}`}
+                    type="button"
+                    className="btn-teal"
+                    style={{ padding: '4px 9px', fontSize: 11 }}
+                    disabled={!canQuickSignPartner}
+                    onClick={() => onSignCodeshare(routePartner.id)}
+                  >
+                    {partnerAgreement?.status === 'suspended'
+                      ? 'Re-sign'
+                      : 'Sign Codeshare'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-outline"
+                    style={{ padding: '4px 8px', fontSize: 10.5 }}
+                    onClick={onOpenPartners}
+                  >
+                    Partners
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {activeTag ? (
+            <div className="tag-service-card" data-testid="tag-service-card">
+              <div className="tag-card-head">
+                <div>
+                  <div className="card-kicker" style={{ marginBottom: 1 }}>
+                    ONE-STOP FIFTH-FREEDOM TAG SERVICE
+                  </div>
+                  <div className="tag-corridor-title mono">
+                    <span>{activeTag.originCode}</span>
+                    <span className="tag-arrow">→</span>
+                    <span className="tag-stop-pill">{activeTag.stopoverCode}</span>
+                    <span className="tag-arrow">→</span>
+                    <span>{activeTag.gatewayCode}</span>
+                  </div>
+                </div>
+                <button
+                  id="unlink-tag-btn"
+                  type="button"
+                  className="btn-outline"
+                  style={{ fontSize: 10.5, padding: '3px 8px' }}
+                  onClick={() => onRemoveTagService(activeTag.id)}
+                >
+                  Unlink Tag
+                </button>
+              </div>
+
+              {(() => {
+                const tagPlane = state.fleet.find(
+                  (f) => f.id === activeTag.aircraftId
+                );
+                const pairedRouteId =
+                  route.id === activeTag.leg1RouteId
+                    ? activeTag.leg2RouteId
+                    : activeTag.leg1RouteId;
+                const pairedLabel =
+                  route.id === activeTag.leg1RouteId
+                    ? `${activeTag.stopoverCode} ⇄ ${activeTag.gatewayCode}`
+                    : `${activeTag.originCode} ⇄ ${activeTag.stopoverCode}`;
+                return (
+                  <>
+                    <div className="row-sub mono" style={{ marginBottom: 6 }}>
+                      Single aircraft:{' '}
+                      <strong>
+                        {tagPlane
+                          ? `${tagPlane.specCode} (${tagPlane.registration})`
+                          : activeTag.aircraftId}
+                      </strong>{' '}
+                      · {activeTag.dailySeatsPerLeg} seats/leg
+                    </div>
+                    <div className="tag-streams-grid">
+                      <div className="tag-stream-row">
+                        <span className="tag-stream-label">
+                          Leg 1 Local ({activeTag.originCode}⇄{activeTag.stopoverCode})
+                        </span>
+                        <span className="mono">
+                          {activeTag.leg1LocalPassengers} / {activeTag.leg1LocalDemand} pax
+                        </span>
+                      </div>
+                      <div className="tag-stream-row">
+                        <span className="tag-stream-label">
+                          Leg 2 Local ({activeTag.stopoverCode}⇄{activeTag.gatewayCode})
+                        </span>
+                        <span className="mono">
+                          {activeTag.leg2LocalPassengers} / {activeTag.leg2LocalDemand} pax
+                        </span>
+                      </div>
+                      <div className="tag-stream-row highlight">
+                        <span className="tag-stream-label">
+                          Through ({activeTag.originCode}⇄{activeTag.gatewayCode} -
+                          {activeTag.throughDiscountPct}%)
+                        </span>
+                        <span className="mono" style={{ whiteSpace: 'nowrap' }}>
+                          {activeTag.throughPassengers}/{activeTag.throughDemand} · +
+                          {formatMoneyCompact(activeTag.throughDailyRevenue)}/d
+                        </span>
+                      </div>
+                    </div>
+                    <div className="tag-card-foot">
+                      <span className="mono">
+                        Combined 2-Leg Net:{' '}
+                        <strong
+                          className={
+                            activeTag.combinedDailyProfit >= 0
+                              ? 'stat-value pos'
+                              : 'stat-value neg'
+                          }
+                          style={{ fontSize: 11.5 }}
+                        >
+                          {formatMoneyCompact(activeTag.combinedDailyProfit, true)}/d
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-outline mono"
+                        style={{ fontSize: 10, padding: '2px 7px' }}
+                        onClick={() => onSelectRoute(pairedRouteId)}
+                      >
+                        Inspect {pairedLabel} →
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          ) : eligibleTagLinks.length > 0 ? (
+            <div className="tag-service-card offer" data-testid="tag-link-options">
+              <div className="card-kicker" style={{ marginBottom: 4 }}>
+                ONE-STOP FIFTH-FREEDOM TAG OPPORTUNITY
+              </div>
+              <div className="row-sub" style={{ marginBottom: 6 }}>
+                Link this sector with a connected trunk on a single long-haul aircraft to capture local + through traffic:
+              </div>
+              <div className="item-list">
+                {eligibleTagLinks.map((link) => (
+                  <div
+                    key={`${link.leg1RouteId}-${link.leg2RouteId}`}
+                    className="list-row"
+                    style={{ padding: '6px 8px' }}
+                  >
+                    <div className="row-main">
+                      <div className="row-title mono" style={{ fontSize: 12 }}>
+                        {link.originCode} → {link.stopoverCode} → {link.gatewayCode}
+                      </div>
+                      <div className="row-sub mono">
+                        ~{link.estimatedThroughDemand} through pax/d ·{' '}
+                        {link.bestAircraft
+                          ? `${link.bestAircraft.specCode} (${link.bestAircraft.registration})`
+                          : 'Needs compatible long-haul plane'}
+                      </div>
+                    </div>
+                    <button
+                      id={`link-tag-${link.originCode}-${link.stopoverCode}-${link.gatewayCode}`}
+                      type="button"
+                      className="btn-primary"
+                      style={{ padding: '5px 10px', fontSize: 11 }}
+                      disabled={!link.bestAircraft}
+                      onClick={() =>
+                        onCreateTagService(
+                          link.leg1RouteId,
+                          link.leg2RouteId,
+                          link.bestAircraft?.id
+                        )
+                      }
+                    >
+                      Link Tag
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {fromSpec.country !== toSpec.country &&
           route.hubFeedBonusPct === 0 &&

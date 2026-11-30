@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FleetDrawer } from './components/FleetDrawer';
+import type { FleetDrawerTab } from './components/FleetDrawer';
 import { GameOverModal } from './components/GameOverModal';
 import { HubSelectorModal } from './components/HubSelectorModal';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -27,14 +28,18 @@ import {
   assignAircraftToRouteAction,
   buyGateSlotsAction,
   buyUsedAircraftAction,
+  cancelCodeshareAction,
   closeRouteAction,
   createPreStartState,
+  createTagServiceAction,
   disposeAircraftAction,
   openRouteAction,
+  removeTagServiceAction,
   resolveOpsEventAction,
   setAircraftRouteFrequencyAction,
   setMaintenancePolicyAction,
   setRouteServiceTierAction,
+  signCodeshareAction,
   startGameWithHub,
   stepOneDay,
   unassignAircraftAction,
@@ -86,6 +91,7 @@ export default function App() {
   const [state, setState] = useState<GameState>(() => createPreStartState());
   const [selection, setSelection] = useState<Selection>(null);
   const [fleetDrawerOpen, setFleetDrawerOpen] = useState(false);
+  const [fleetDrawerTab, setFleetDrawerTab] = useState<FleetDrawerTab>('fleet');
   const [logbookOpen, setLogbookOpen] = useState(false);
   const [logbookTab, setLogbookTab] = useState<LogbookTab>('achievements');
   const [manualOpen, setManualOpen] = useState(false);
@@ -734,6 +740,58 @@ export default function App() {
     [syncAchievementsForState]
   );
 
+  const handleCreateTagService = useCallback(
+    (routeAId: string, routeBId: string, preferredAircraftId?: string) => {
+      if (!stateRef.current.started) return;
+      const res = createTagServiceAction(
+        stateRef.current,
+        routeAId,
+        routeBId,
+        preferredAircraftId
+      );
+      stateRef.current = res.state;
+      setState(res.state);
+      if (res.tagServiceId) {
+        playCabinChime();
+        syncAchievementsForState(res.state);
+      }
+    },
+    [syncAchievementsForState]
+  );
+
+  const handleRemoveTagService = useCallback((tagServiceId: string) => {
+    if (!stateRef.current.started) return;
+    const next = removeTagServiceAction(stateRef.current, tagServiceId);
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const handleSignCodeshare = useCallback(
+    (partnerId: string) => {
+      if (!stateRef.current.started) return;
+      const res = signCodeshareAction(stateRef.current, partnerId);
+      stateRef.current = res.state;
+      setState(res.state);
+      if (!res.error) {
+        playCabinChime();
+        syncAchievementsForState(res.state);
+      }
+    },
+    [syncAchievementsForState]
+  );
+
+  const handleCancelCodeshare = useCallback((partnerId: string) => {
+    if (!stateRef.current.started) return;
+    const next = cancelCodeshareAction(stateRef.current, partnerId);
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const handleOpenFleetTab = useCallback((tab: FleetDrawerTab) => {
+    setFleetDrawerTab(tab);
+    setFleetDrawerOpen(true);
+  }, []);
+
   const handleResolveOpsEvent = useCallback(
     (choice: OpsResolutionChoice) => {
       if (!stateRef.current.started || !stateRef.current.activeEvent) return;
@@ -873,21 +931,30 @@ export default function App() {
 
       {state.started && fleetDrawerOpen ? (
         <FleetDrawer
+          key={fleetDrawerTab}
           state={state}
           logbook={logbook}
           focusedAircraftId={focusedAircraftId}
+          initialTab={fleetDrawerTab}
           onClose={() => {
             setFleetDrawerOpen(false);
             setFocusedAircraftId(null);
           }}
           onFocusAircraft={setFocusedAircraftId}
-          onSelectRoute={(routeId) => setSelection({ type: 'route', id: routeId })}
+          onSelectRoute={(routeId) => {
+            setSelection({ type: 'route', id: routeId });
+            if (window.innerWidth <= 680) {
+              setFleetDrawerOpen(false);
+            }
+          }}
           onAssignAircraft={handleAssignAircraft}
           onUnassignAircraft={handleUnassignAircraft}
           onAcquireAircraft={handleAcquireAircraft}
           onBuyUsedAircraft={handleBuyUsedAircraft}
           onSetMaintenancePolicy={handleSetMaintenancePolicy}
           onDisposeAircraft={handleDisposeAircraft}
+          onSignCodeshare={handleSignCodeshare}
+          onCancelCodeshare={handleCancelCodeshare}
           onOpenLogbookCollection={() => handleOpenLogbook('collection')}
         />
       ) : null}
@@ -904,10 +971,20 @@ export default function App() {
           onSetAircraftFrequency={handleSetAircraftFrequency}
           onUnassignAircraft={handleUnassignAircraft}
           onCloseRoute={handleCloseRoute}
+          onCreateTagService={handleCreateTagService}
+          onRemoveTagService={handleRemoveTagService}
+          onSignCodeshare={handleSignCodeshare}
           onBuyGateSlots={handleBuyGateSlots}
           onUpgradeHub={handleUpgradeHub}
           onUnlockApac={handleUnlockApac}
-          onOpenMarket={() => setFleetDrawerOpen(true)}
+          onOpenMarket={() => {
+            if (window.innerWidth <= 680) setSelection(null);
+            handleOpenFleetTab('market');
+          }}
+          onOpenPartners={() => {
+            if (window.innerWidth <= 680) setSelection(null);
+            handleOpenFleetTab('partners');
+          }}
         />
       ) : null}
 

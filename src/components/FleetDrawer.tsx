@@ -3,6 +3,7 @@ import {
   AIRCRAFT_BY_CODE,
   AIRCRAFT_CATALOG,
   AIRPORTS_BY_CODE,
+  CODESHARE_PARTNERS,
   MAINTENANCE_POLICY_CONFIG,
   formatMoneyCompact,
   getAircraftBellyCargoTonnes,
@@ -20,10 +21,13 @@ import {
 import type { GameState, MaintenancePolicy } from '../types/game';
 import { BlueprintSvg } from './CollectibleArtwork';
 
+export type FleetDrawerTab = 'fleet' | 'market' | 'partners';
+
 interface FleetDrawerProps {
   state: GameState;
   logbook: LogbookState;
   focusedAircraftId: string | null;
+  initialTab?: FleetDrawerTab;
   onClose: () => void;
   onFocusAircraft: (aircraftId: string | null) => void;
   onSelectRoute: (routeId: string) => void;
@@ -33,6 +37,8 @@ interface FleetDrawerProps {
   onBuyUsedAircraft: (listingId: string) => void;
   onSetMaintenancePolicy: (policy: MaintenancePolicy) => void;
   onDisposeAircraft: (aircraftId: string) => void;
+  onSignCodeshare: (partnerId: string) => void;
+  onCancelCodeshare: (partnerId: string) => void;
   onOpenLogbookCollection: () => void;
 }
 
@@ -42,6 +48,7 @@ export function FleetDrawer({
   state,
   logbook,
   focusedAircraftId,
+  initialTab = 'fleet',
   onClose,
   onFocusAircraft,
   onSelectRoute,
@@ -51,11 +58,19 @@ export function FleetDrawer({
   onBuyUsedAircraft,
   onSetMaintenancePolicy,
   onDisposeAircraft,
+  onSignCodeshare,
+  onCancelCodeshare,
   onOpenLogbookCollection,
 }: FleetDrawerProps) {
-  const [tab, setTab] = useState<'fleet' | 'market'>('fleet');
+  const [tab, setTab] = useState<FleetDrawerTab>(initialTab);
 
   const routeById = Object.fromEntries(state.routes.map((r) => [r.id, r]));
+  const tagByAircraftId = Object.fromEntries(
+    state.tagServices.map((ts) => [ts.aircraftId, ts])
+  );
+  const activeCodeshareCount = state.codeshares.filter(
+    (c) => c.status !== 'suspended'
+  ).length;
   const activePolicy = MAINTENANCE_POLICY_CONFIG[state.maintenancePolicy];
   const dailyMaintTotal = Math.round(
     state.fleet.reduce((sum, ac) => {
@@ -68,12 +83,12 @@ export function FleetDrawer({
     : null;
 
   return (
-    <aside className="fleet-drawer" aria-label="Fleet and aircraft acquisition">
+    <aside className="fleet-drawer" aria-label="Fleet, acquisition, and codeshare partners">
       <div className="card-header">
         <div>
           <div className="card-kicker">OPERATIONS HANGAR</div>
           <div className="card-title-row">
-            <h2 className="card-title">Fleet &amp; Acquisition</h2>
+            <h2 className="card-title">Fleet &amp; Alliances</h2>
           </div>
         </div>
         <button
@@ -87,7 +102,7 @@ export function FleetDrawer({
         </button>
       </div>
 
-      <div className="drawer-tabs" role="tablist">
+      <div className="drawer-tabs three" role="tablist">
         <button
           id="tab-my-fleet"
           type="button"
@@ -96,7 +111,7 @@ export function FleetDrawer({
           className={`drawer-tab ${tab === 'fleet' ? 'active' : ''}`}
           onClick={() => setTab('fleet')}
         >
-          Active Fleet ({state.fleet.length})
+          Fleet ({state.fleet.length})
         </button>
         <button
           id="tab-acquire-aircraft"
@@ -106,7 +121,17 @@ export function FleetDrawer({
           className={`drawer-tab ${tab === 'market' ? 'active' : ''}`}
           onClick={() => setTab('market')}
         >
-          New &amp; Used ({state.usedMarket.length} used)
+          Market ({state.usedMarket.length})
+        </button>
+        <button
+          id="tab-partners"
+          type="button"
+          role="tab"
+          aria-selected={tab === 'partners'}
+          className={`drawer-tab ${tab === 'partners' ? 'active' : ''}`}
+          onClick={() => setTab('partners')}
+        >
+          Partners ({activeCodeshareCount}/{CODESHARE_PARTNERS.length})
         </button>
       </div>
 
@@ -264,6 +289,13 @@ export function FleetDrawer({
                             {activeBlueprint.badgeShort}
                           </span>
                         ) : null}
+                        {tagByAircraftId[ac.id] ? (
+                          <span className="badge brass">
+                            Tag {tagByAircraftId[ac.id].originCode}–
+                            {tagByAircraftId[ac.id].stopoverCode}–
+                            {tagByAircraftId[ac.id].gatewayCode}
+                          </span>
+                        ) : null}
                         {ac.isUsed ? (
                           <span className="badge amber">
                             {ac.ageYears}y · {ac.condition}%
@@ -400,7 +432,7 @@ export function FleetDrawer({
               })}
             </div>
           </>
-        ) : (
+        ) : tab === 'market' ? (
           <div className="item-list">
             {/* Rotating Used Aircraft Market */}
             {state.usedMarket.length > 0 ? (
@@ -533,6 +565,148 @@ export function FleetDrawer({
                       </button>
                     </div>
                   )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="item-list" data-testid="codeshare-partners-panel">
+            <div className="callout-box info">
+              <strong>APAC Codeshare Alliances:</strong> Sign agreements with regional
+              flagship carriers once your reputation is <strong>≥70%</strong> and you
+              operate an active route into their hub. Dropping below{' '}
+              <strong>50% reputation</strong> triggers a partner warning and suspension.
+            </div>
+
+            {state.monthlyCodeshareTotal > 0 ? (
+              <div className="callout-box info" style={{ marginTop: -2 }}>
+                Monthly codeshare fees:{' '}
+                <strong className="mono">
+                  {formatMoneyCompact(state.monthlyCodeshareTotal)}/mo
+                </strong>{' '}
+                (billed on day 1).
+              </div>
+            ) : null}
+
+            {CODESHARE_PARTNERS.map((partner) => {
+              const hubSpec = AIRPORTS_BY_CODE[partner.hubCode];
+              const agreement =
+                state.codeshares.find((c) => c.partnerId === partner.id) ?? null;
+              const isActive = agreement?.status === 'active';
+              const isWarned = agreement?.status === 'warned';
+              const isSuspended = agreement?.status === 'suspended';
+              const hasActiveRoute = state.routes.some(
+                (r) =>
+                  r.activeAircraftCount > 0 &&
+                  (r.from === partner.hubCode || r.to === partner.hubCode)
+              );
+              const repOk = state.reputation >= partner.minReputation;
+              const cashOk =
+                state.gameMode === 'sandbox' || state.cash >= partner.monthlyFee;
+              const canSign =
+                (!agreement || isSuspended) && hasActiveRoute && repOk && cashOk;
+
+              return (
+                <div
+                  key={partner.id}
+                  data-testid={`partner-card-${partner.id}`}
+                  className={`catalog-card partner-card ${
+                    isActive
+                      ? 'active-partner'
+                      : isWarned
+                      ? 'warned-partner'
+                      : isSuspended
+                      ? 'suspended-partner'
+                      : ''
+                  }`}
+                >
+                  <div className="catalog-top">
+                    <div className="row-title">
+                      <span
+                        className="partner-code-pill mono"
+                        style={{ backgroundColor: partner.accentColor }}
+                      >
+                        {partner.code}
+                      </span>
+                      <span style={{ fontWeight: 700, fontSize: 13 }}>
+                        {partner.name}
+                      </span>
+                      <span className="badge neutral mono">{partner.hubCode}</span>
+                    </div>
+                    {isActive ? (
+                      <span className="badge sage">Active</span>
+                    ) : isWarned ? (
+                      <span className="badge amber">Warned</span>
+                    ) : isSuspended ? (
+                      <span className="badge crimson">Suspended</span>
+                    ) : (
+                      <span className="badge neutral">Available</span>
+                    )}
+                  </div>
+
+                  <div className="row-sub">
+                    {hubSpec?.name ?? partner.hubCode} Hub · {partner.tagline}
+                  </div>
+
+                  <div className="partner-metrics mono">
+                    <span>+{partner.feedBonusPct}% pax &amp; cargo feed</span>
+                    <span>{formatMoneyCompact(partner.monthlyFee)}/mo</span>
+                  </div>
+
+                  <div className="partner-reqs">
+                    <span className={`badge ${repOk ? 'sage' : 'amber'}`}>
+                      {repOk ? '✓' : '×'} Rep ≥{partner.minReputation}% (now{' '}
+                      {Math.round(state.reputation)}%)
+                    </span>
+                    <span className={`badge ${hasActiveRoute ? 'sage' : 'neutral'}`}>
+                      {hasActiveRoute ? '✓' : '×'} Active {partner.hubCode} route
+                    </span>
+                  </div>
+
+                  {isWarned ? (
+                    <div className="callout-box warn" style={{ padding: '6px 8px' }}>
+                      Reputation fell below {partner.suspendReputation}% — recover
+                      standing promptly or {partner.name} will suspend feed benefits.
+                    </div>
+                  ) : isSuspended ? (
+                    <div className="callout-box crimson" style={{ padding: '6px 8px' }}>
+                      Agreement suspended due to low reputation (&lt;
+                      {partner.suspendReputation}%). Reach {partner.minReputation}% to
+                      re-sign.
+                    </div>
+                  ) : null}
+
+                  <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                    {isActive || isWarned ? (
+                      <button
+                        id={`cancel-codeshare-${partner.id}`}
+                        type="button"
+                        className="btn-outline"
+                        style={{ width: '100%', justifyContent: 'center' }}
+                        onClick={() => onCancelCodeshare(partner.id)}
+                      >
+                        End Codeshare Partnership
+                      </button>
+                    ) : (
+                      <button
+                        id={`sign-codeshare-${partner.id}`}
+                        type="button"
+                        className="btn-primary"
+                        style={{ width: '100%', justifyContent: 'center' }}
+                        disabled={!canSign}
+                        onClick={() => onSignCodeshare(partner.id)}
+                      >
+                        <span>
+                          {isSuspended
+                            ? `Re-sign ${partner.name}`
+                            : `Sign Codeshare (${partner.code})`}
+                        </span>
+                        <span className="mono">
+                          {formatMoneyCompact(partner.monthlyFee)}/mo
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

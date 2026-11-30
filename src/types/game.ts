@@ -229,6 +229,56 @@ export interface Route {
   // Rival competition
   playerSharePct: number;
   rivalOverlap: RivalShareEntry[];
+  // Fifth-freedom tag & international codeshare telemetry
+  tagServiceId?: string;
+  codesharePartnerName?: string;
+  codesharePartnerCode?: string;
+  codeshareBonusPct?: number;
+}
+
+export interface TagService {
+  id: string;
+  originCode: string;
+  stopoverCode: string;
+  gatewayCode: string;
+  leg1RouteId: string;
+  leg2RouteId: string;
+  aircraftId: string;
+  // Live computed 3-stream metrics
+  leg1LocalDemand: number;
+  leg2LocalDemand: number;
+  throughDemand: number;
+  throughDiscountPct: number;
+  dailySeatsPerLeg: number;
+  leg1LocalPassengers: number;
+  leg2LocalPassengers: number;
+  throughPassengers: number;
+  throughDailyRevenue: number;
+  combinedDailyRevenue: number;
+  combinedDailyCost: number;
+  combinedDailyProfit: number;
+}
+
+export type CodeshareStatus = 'active' | 'warned' | 'suspended';
+
+export interface CodesharePartnerSpec {
+  id: string;
+  name: string;
+  code: string;
+  hubCode: string;
+  tagline: string;
+  monthlyFee: number;
+  feedBonusPct: number;
+  minReputation: number;
+  suspendReputation: number;
+  accentColor: string;
+}
+
+export interface CodeshareAgreement {
+  partnerId: string;
+  status: CodeshareStatus;
+  signedDay: number;
+  lowRepDays: number;
 }
 
 export interface ActiveOpsEvent {
@@ -303,6 +353,7 @@ export interface GameState {
   dailyDelayPenalty: number;
   dailyNetProfit: number;
   monthlyLeaseTotal: number;
+  monthlyCodeshareTotal: number;
   reputation: number; // 0..100
   dailyPassengers: number;
   dailyConnectingPassengers: number;
@@ -319,6 +370,8 @@ export interface GameState {
   rivals: RivalAirline[];
   airports: Record<string, AirportRuntime>;
   routes: Route[];
+  tagServices: TagService[];
+  codeshares: CodeshareAgreement[];
   fleet: OwnedAircraft[];
   nextAircraftSeq: number;
   nextEventSeq: number;

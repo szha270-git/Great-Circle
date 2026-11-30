@@ -5,6 +5,7 @@ import type {
   AircraftCategory,
   AircraftSpec,
   AirportSpec,
+  CodesharePartnerSpec,
   CountryCode,
   FuelPriceTier,
   GameMode,
@@ -347,3 +348,49 @@ export function saveRushBestRecord(
   }
   return { record, isNewBestDays, isNewBestPassengers };
 }
+
+export const CODESHARE_PARTNERS: CodesharePartnerSpec[] = [
+  {
+    id: 'partner-tpe',
+    name: 'Formosa Wings',
+    code: 'FW',
+    hubCode: 'TPE',
+    tagline: 'East Asian semiconductor & North Pacific onward feed via Taoyuan.',
+    monthlyFee: 280_000,
+    feedBonusPct: 15,
+    minReputation: 70,
+    suspendReputation: 50,
+    accentColor: '#1F4970',
+  },
+  {
+    id: 'partner-sin',
+    name: 'Lion City Air',
+    code: 'LC',
+    hubCode: 'SIN',
+    tagline: 'Changi regional & Euro-Asian connecting passenger and cargo network.',
+    monthlyFee: 320_000,
+    feedBonusPct: 18,
+    minReputation: 70,
+    suspendReputation: 50,
+    accentColor: '#B5893A',
+  },
+  {
+    id: 'partner-hnd',
+    name: 'Nihon Sky',
+    code: 'NS',
+    hubCode: 'HND',
+    tagline: 'Tokyo Bay domestic Japan & high-yield corporate connecting feed.',
+    monthlyFee: 300_000,
+    feedBonusPct: 16,
+    minReputation: 70,
+    suspendReputation: 50,
+    accentColor: '#C4422D',
+  },
+];
+
+export const CODESHARE_PARTNERS_BY_ID: Record<string, CodesharePartnerSpec> =
+  Object.fromEntries(CODESHARE_PARTNERS.map((p) => [p.id, p]));
+
+export const CODESHARE_PARTNER_BY_HUB: Record<string, CodesharePartnerSpec> =
+  Object.fromEntries(CODESHARE_PARTNERS.map((p) => [p.hubCode, p]));
+

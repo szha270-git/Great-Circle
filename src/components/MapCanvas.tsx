@@ -650,6 +650,98 @@ export function MapCanvas({
         ctx.restore();
       }
 
+      // 6b. Fifth-Freedom One-Stop Tag Route Overlays & Stopover Dots
+      for (const ts of st.tagServices) {
+        const originSpec = AIRPORTS_BY_CODE[ts.originCode];
+        const stopSpec = AIRPORTS_BY_CODE[ts.stopoverCode];
+        const gwSpec = AIRPORTS_BY_CODE[ts.gatewayCode];
+        if (!originSpec || !stopSpec || !gwSpec) continue;
+
+        const legSelected =
+          sel?.type === 'route' &&
+          (sel.id === ts.leg1RouteId || sel.id === ts.leg2RouteId);
+        const legHovered =
+          hoverRt === ts.leg1RouteId || hoverRt === ts.leg2RouteId;
+
+        const pts1 = sampleGreatCircleScreen(
+          originSpec.lat,
+          originSpec.lon,
+          stopSpec.lat,
+          stopSpec.lon,
+          t,
+          36
+        );
+        const pts2 = sampleGreatCircleScreen(
+          stopSpec.lat,
+          stopSpec.lon,
+          gwSpec.lat,
+          gwSpec.lon,
+          t,
+          36
+        );
+
+        ctx.save();
+        // Crisp two-segment brass/gold fifth-freedom contour
+        ctx.strokeStyle = legSelected
+          ? '#A97B24'
+          : legHovered
+          ? 'rgba(181, 137, 58, 0.92)'
+          : 'rgba(181, 137, 58, 0.68)';
+        ctx.lineWidth = legSelected ? 5.6 : 4.2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        pts1.forEach(([x, y], idx) => {
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        pts2.forEach(([x, y], idx) => {
+          if (idx > 0) ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        // Inner dashed cream-gold stitch to distinguish a 1-stop through-flight
+        ctx.strokeStyle = COLORS.paperBg;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Crisp stopover dot marker at the intermediate stopover city
+        const [sx, sy] = project(stopSpec.lon, stopSpec.lat, t);
+        ctx.beginPath();
+        ctx.arc(sx, sy, legSelected ? 10.5 : 9, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(247, 244, 236, 0.94)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#B5893A';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = '#C45335';
+        ctx.fill();
+
+        if (legSelected || legHovered) {
+          const pill = `1-STOP TAG · ${ts.originCode}–${ts.stopoverCode}–${ts.gatewayCode}`;
+          ctx.font = '600 9.5px "IBM Plex Mono", monospace';
+          const tw = ctx.measureText(pill).width;
+          const py = sy - 24;
+          drawRoundedRect(ctx, sx - tw / 2 - 6, py - 9, tw + 12, 18, 4);
+          ctx.fillStyle = '#1E2226';
+          ctx.fill();
+          ctx.strokeStyle = '#B5893A';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = '#F7F4EC';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pill, sx, py);
+        }
+
+        ctx.restore();
+      }
+
       // 7. Live Drag-to-Create Route Preview Arc
       if (drag.mode === 'route' && drag.originCode && drag.moved) {
         const originSpec = AIRPORTS_BY_CODE[drag.originCode];

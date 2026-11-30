@@ -3263,3 +3263,171 @@ button:disabled {
     max-width: 100%;
   }
 }
+
+/* Fifth-Freedom Tag Services & International Codeshare Partnerships */
+.badge.codeshare {
+  background: rgba(31, 73, 112, 0.12);
+  color: #1F4970;
+  border: 1px solid rgba(31, 73, 112, 0.28);
+}
+
+.drawer-tabs.three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.drawer-tabs.three .drawer-tab {
+  font-size: 11px;
+  padding: 9px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tag-service-card {
+  background: rgba(181, 137, 58, 0.08);
+  border: 1px solid rgba(181, 137, 58, 0.42);
+  border-radius: var(--radius-md);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tag-service-card.offer {
+  background: rgba(44, 110, 127, 0.06);
+  border-color: rgba(44, 110, 127, 0.34);
+}
+
+.tag-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tag-corridor-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.tag-arrow {
+  color: var(--ink-subtle);
+  font-size: 11px;
+}
+
+.tag-stop-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--paper-bg);
+  border: 1px solid #B5893A;
+  color: #8A5E14;
+  font-size: 11.5px;
+}
+
+.tag-streams-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid var(--paper-border);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+
+.tag-stream-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.tag-stream-row.highlight {
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--paper-border-strong);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tag-stream-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  padding-top: 2px;
+}
+
+.partner-card.active-partner {
+  border-color: rgba(45, 112, 82, 0.45);
+  background: rgba(45, 112, 82, 0.04);
+}
+
+.partner-card.warned-partner {
+  border-color: rgba(212, 138, 41, 0.55);
+  background: rgba(212, 138, 41, 0.06);
+}
+
+.partner-card.suspended-partner {
+  border-color: rgba(184, 50, 39, 0.45);
+  background: rgba(184, 50, 39, 0.04);
+}
+
+.partner-code-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: #F7F4EC;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.partner-metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--paper-bg);
+  border: 1px solid var(--paper-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.partner-reqs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+@media (max-width: 680px) {
+  .tag-stream-row {
+    font-size: 10.5px;
+  }
+  .drawer-tabs.three .drawer-tab {
+    font-size: 10.5px;
+  }
+}
+
